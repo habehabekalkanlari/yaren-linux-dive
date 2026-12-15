@@ -1,0 +1,188 @@
+import { describe, expect, test } from "bun:test";
+import { cemPlan, type Planner } from "../src/lewm-mini/cem";
+import { IMG_DIM, IMG_SIZE, shiftImage, type RawImages, type ScreenPair } from "../src/lewm-mini/dataset";
+import { DEFAULT_LEWM_CONFIG, LeWM } from "../src/lewm-mini/model";
+import { makeRng, randn } from "../src/lewm-mini/nn";
+import { SIGReg } from "../src/lewm-mini/sigreg";
+import { trainScreen, trainTomato } from "../src/lewm-mini/tasks";
+
+/** Testlerde hızlı çalışsın diye küçük yapı (üretim varsayılanı 1.14M — ilk testte doğrulanır). */
+const SMALL = { hidden: 48, latent: 16, actionEmbed: 8, predictorHidden: 48, projHidden: 32, actionDim: 2 };
+
+function synthFrame(seed: number): Float64Array {
+  const img = new Float64Array(IMG_DIM);
+  const rng = makeRng(seed);
+  for (let i = 0; i < IMG_DIM; i++) img[i] = (rng() - 0.5) * 0.6; // arka plan gürültüsü
+  const bx = Math.floor(rng() * 20);
+  const by = Math.floor(rng() * 20);
+  for (let y = by; y < by + 8; y++) {
+    for (let x = bx; x < bx + 8; x++) {
+      const o = (y * IMG_SIZE + x) * 3;
+      img[o] = 0.9;
+      img[o + 1] = 0.3 + rng() * 0.3;
+      img[o + 2] = -0.2;
+    }
+  }
+  return img;
+}
+
+function synthPairs(n: number): ScreenPair[] {
+  const acts = [
+    [1, 0],
+    [-1, 0],
+    [0, 1],
+    [0, -1],
+    [2, -1],
+    [-2, 1],
+    [1, 1],
+    [-1, -1],
+  ];
+  const pairs: ScreenPair[] = [];
+  for (let i = 0; i < n; i++) {
+    const img = synthFrame(100 + i);
+    const [dx, dy] = acts[i % acts.length];
+    pairs.push({ x: img, xn: shiftImage(img, dx, dy), a: Float64Array.from([dx, dy]), dx, dy });
+  }
+  return pairs;
+}
+
+describe("LeWM-mini — model & SIGReg", () => {
+  test("parametre sayısı 1–2M aralığında (LeWM tam sürüm ~15M'in küçük sürümü)", () => {
+    const m = new LeWM(DEFAULT_LEWM_CONFIG);
+    expect(m.paramCount).toBeGreaterThan(1_000_000);
+    expect(m.paramCount).toBeLessThan(2_000_000);
+    const img = new Float64Array(IMG_DIM).fill(0.1);
+    const e = m.encode(img);
+    expect(e.z.length).toBe(DEFAULT_LEWM_CONFIG.latent);
+    const zp = m.predict(e.z, Float64Array.from([1, -1]));
+    expect(zp.length).toBe(DEFAULT_LEWM_CONFIG.latent);
+    expect(zp.every((v) => Number.isFinite(v))).toBe(true);
+  });
+
+  test("SIGReg: Gauss latentte küçük, sabit (collapse) latentte büyük; gradyan sonlu farkla uyumlu", () => {
+    const sr = new SIGReg(17, 128, makeRng(5));
+    const rng = makeRng(77);
+    const N = 96;
+    const D = 8;
+    const gauss = new Float64Array(N * D);
+    for (let i = 0; i < gauss.length; i++) gauss[i] = randn(rng); // standart normal
+    const lGauss = sr.lossOnly(gauss, N, D);
+    // Epps–Pulley istatistiği N ile ölçeklendiği için Gauss latentte beklenen değer ~O(1) (≈1-2);
+    // sabit (collapse) latentte ise N·~1 mertebesinde çok büyük olur.
+    expect(lGauss).toBeGreaterThan(0.1);
+    expect(lGauss).toBeLessThan(3);
+
+    const collapsed = new Float64Array(N * D); // tüm örnekler aynı vektör → isotropic Gauss değil
+    for (let s = 0; s < N; s++) collapsed[s * D] = 1.5;
+    const lCol = sr.lossOnly(collapsed, N, D);
+    expect(lCol).toBeGreaterThan(1);
+    expect(lCol).toBeGreaterThan(lGauss * 5);
+
+    // sonlu fark gradyan kontrolü (küçük konfig, sabit A)
+    const sr2 = new SIGReg(5, 6, makeRng(3));
+    const n = 4;
+    const d = 3;
+    const P = 6;
+    const A = new Float64Array(d * P);
+    for (let j = 0; j < P; j++) {
+      let norm = 0;
+      for (let i = 0; i < d; i++) {
+        const v = randn(rng);
+        A[i * P + j] = v;
+        norm += v * v;
+      }
+      norm = Math.sqrt(norm) || 1;
+      for (let i = 0; i < d; i++) A[i * P + j] /= norm;
+    }
+    const x = new Float64Array(n * d);
+    for (let i = 0; i < x.length; i++) x[i] = randn(rng) * 0.7;
+    const { grad } = sr2.forwardBackward(x, n, d, A);
+    const eps = 1e-6;
+    for (const idx of [0, 2, 5, 11]) {
+      const xp = x.slice();
+      xp[idx] += eps;
+      const xm = x.slice();
+      xm[idx] -= eps;
+      const num = (sr2.forwardBackward(xp, n, d, A).loss - sr2.forwardBackward(xm, n, d, A).loss) / (2 * eps);
+      expect(Math.abs(num - grad[idx])).toBeLessThan(1e-4);
+    }
+  });
+
+  test("CEM planlama: doğrusal latent dinamikte hedefe giden eylemi bulur, maliyet düşer", () => {
+    // predict(z, a) = z + [a0, 2·a1]
+    const planner: Planner = {
+      latent: 2,
+      actionDim: 2,
+      predict: (z, a) => Float64Array.from([z[0] + a[0], z[1] + 2 * a[1]]),
+    };
+    const start = Float64Array.from([0, 0]);
+    const goal = Float64Array.from([1.5, -2]);
+    const res = cemPlan(planner, { start, goal, horizon: 1, numSamples: 128, nSteps: 10, topk: 16, varScale: 2, seed: 1 });
+    expect(Math.abs(res.actions[0][0] - 1.5)).toBeLessThan(0.15);
+    expect(Math.abs(res.actions[0][1] + 1)).toBeLessThan(0.15);
+    expect(res.cost).toBeLessThan(0.05);
+    expect(res.history[res.history.length - 1]).toBeLessThan(res.history[0]);
+  });
+});
+
+describe("LeWM-mini — görev 1: ekran → sonraki kare latent (eğitim + collapse kontrolü)", () => {
+  test("sentetik 24 çiftte JEPA eğitimi: kayıp düşer, latent çökmez", () => {
+    const pairs = synthPairs(24);
+    const res = trainScreen(pairs, {
+      epochs: 10,
+      batchSize: 8,
+      lr: 2e-3,
+      sigregWeight: 0.05,
+      numProj: 32,
+      seed: 3,
+      model: SMALL,
+      valPairs: pairs,
+    });
+    expect(res.history.length).toBeGreaterThan(10);
+    const first = res.history[0];
+    const last = res.history[res.history.length - 1];
+    // Başlangıçta latentler küçük (0.07) olduğu için pred MSE yapay düşük; asıl ölçü toplam kayıp + SIGReg.
+    // Eğitim: toplam kayıp (pred + λ·sigreg) ve SIGReg kaybı düşer; latentStd büyüyüp sağlıklı kalır (collapse yok).
+    expect(last.loss).toBeLessThan(first.loss * 0.6);
+    expect(last.sigregLoss).toBeLessThan(first.sigregLoss);
+    expect(res.valLatentStd).toBeGreaterThan(0.3);
+    expect(res.valActiveDims).toBeGreaterThanOrEqual(SMALL.latent);
+    expect(res.valPredLoss).toBeGreaterThan(0);
+    expect(res.valPredLoss).toBeLessThan(0.05);
+  });
+});
+
+describe("LeWM-mini — görev 2: domates 'yarın çürür mü?'", () => {
+  function synthTomato(): RawImages {
+    const n = 40;
+    const data = new Uint8Array(n * IMG_DIM);
+    const labels: number[] = [];
+    for (let i = 0; i < n; i++) {
+      const rotten = i % 2 === 1;
+      labels.push(rotten ? 1 : 0);
+      for (let p = 0; p < IMG_SIZE * IMG_SIZE; p++) {
+        const o = i * IMG_DIM + p * 3;
+        if (rotten) {
+          data[o] = 70 + (p % 17);
+          data[o + 1] = 130;
+          data[o + 2] = 40;
+        } else {
+          data[o] = 220;
+          data[o + 1] = 40;
+          data[o + 2] = 40;
+        }
+      }
+    }
+    return { n, data, meta: { labels, source: "synthetic", kind: "tomato-fresh-rotten" } };
+  }
+
+  test("taze/çürük ayrımı öğrenilir, BCE düşer, latent çökmez", () => {
+    const raw = synthTomato();
+    const res = trainTomato(raw, { epochs: 5, batchSize: 8, lr: 3e-3, sigregWeight: 0.05, numProj: 32, seed: 5, model: SMALL });
+    expect(res.history.length).toBeGreaterThan(3);
+    expect(res.history[res.history.length - 1].bce).toBeLessThan(res.history[0].bce);
+    expect(res.valAcc).toBeGreaterThanOrEqual(0.7);
+    expect(res.valBce).toBeLessThan(0.6);
+    expect(res.valLatentStd).toBeGreaterThan(0.05);
+  });
+});

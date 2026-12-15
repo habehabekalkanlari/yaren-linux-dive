@@ -22,6 +22,14 @@
   dry-run başlar, canlı modu AÇAMAZ, her eylem izin kartı bekler.
 - Sesli komut: kayıt tarayıcıda (mikrofon izni kullanıcı düğmeye basınca), çeviri daemon'da YEREL whisper.cpp.
   whisper yoksa / mikrofon kapalıysa açıkça söylenir; metin UYDURULMAZ.
+- LeWM-mini (`packages/daemon/src/lewm-mini/`): LeWorldModel mantığının küçük, bağımlılıksız TS/Bun kopyası — encoder+projector,
+  action koşullu predictor+pred_proj, kayıp = pred MSE + λ·SIGReg (Epps–Pulley, knots=17), CEM planlama. ~1.14M param, CPU.
+  Görev 1: ekran karesi → sonraki latent (hazır CIFAR-10 100 görüntü + kaydırma eylemi). Görev 2: domates "yarın çürür mü?"
+  (hazır FreshTomato/RottenTomato). Veri `fetch-data.py` ile indirilir (`~/.local/share/yaren-linux-dive/lewm`), repo'ya girmez.
+  Çalıştırma: `bun run lewm -- screen` / `bun run lewm -- tomato`; testler `packages/daemon/test/lewm-mini.test.ts`.
+  Yaren'in daemon API'sine/mevcut davranışına dokunmaz.
+  DÜRÜST DURUM: iskelet kuruldu, **dinamik henüz öğrenilmedi** — CEM ekran görevinde hedef eylemi bulamıyor;
+  domates görevi sınıflandırma proxy'sidir (gelecek tahmini değil). Bunu "öğrendi" diye yazma.
 - Parmak şıklatma (snap-detector.ts / snap.ts): ayar `snapEnabled` VARSAYILAN KAPALI. Açıksa mikrofon dinlenir
   (PipeWire `parec` → ALSA `arecord`); kaynak yok/açılamaz/veri gelmezse ÇÖKMEZ: "Mikrofon bulunamadı" + 5 sn'de bir retry.
   Algılama: 16 kHz mono s16le, 25 ms pencere; tepe ≥ 4000 ve ≥ taban medyan × 6 → şıklatma; 900 ms cooldown (tek tetik).

@@ -14,7 +14,9 @@
     "daemon": "bun packages/daemon/src/server.ts",
     "icon": "bun packages/desktop/icon.mjs packages/desktop/assets/icon.png",
     "typecheck": "tsc -p packages/daemon/tsconfig.json && tsc -p packages/ui/tsconfig.json",
-    "test": "bun test --timeout 60000 packages/daemon/test"
+    "test": "bun test --timeout 60000 packages/daemon/test",
+    "lewm": "bun packages/daemon/src/lewm-mini/cli.ts",
+    "lewm:data": "python3 packages/daemon/src/lewm-mini/fetch-data.py"
   },
   "trustedDependencies": [
     "electron"

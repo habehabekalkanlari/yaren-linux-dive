@@ -13,6 +13,8 @@ export const DB_PATH = join(DATA_DIR, "dive.db");
 export const AUDIT_PATH = join(DATA_DIR, "audit.log");
 export const MCP_CONFIG = join(DATA_DIR, "mcp.json");
 export const SKILLS_DIR = join(DATA_DIR, "skills");
+/** Özel sağlayıcı API anahtarı burada (izin 600). Repo dışında; log/DB/API'ye asla yazılmaz. */
+export const ENV_PATH = join(DATA_DIR, ".env");
 export const UI_DIST = process.env.YAREN_UI_DIST || join(import.meta.dir, "../../ui/dist");
 export const HELPERS_DIR = process.env.YAREN_HELPERS_DIR || join(import.meta.dir, "../helpers");
 export const YDOTOOL_BIN = process.env.YAREN_YDOTOOL_BIN || "ydotool";
@@ -20,7 +22,11 @@ export const HOME_DIR = HOME;
 
 for (const d of [DATA_DIR, SKILLS_DIR]) mkdirSync(d, { recursive: true, mode: 0o700 });
 
-/** Model sağlayıcıları — fallback sırası sabit. Sadece 127.0.0.1. */
+/**
+ * Yerel model sağlayıcıları (sabit adresler). Fallback YOK: kullanıcı Ayarlar > Model'de
+ * hangisini seçerse yalnızca o kullanılır (bkz. providers.ts). Özel OpenAI-uyumlu sağlayıcı
+ * kullanıcı tanımlıdır ve sadece seçiliyken, sadece kendi adresine erişilir.
+ */
 const ports = (process.env.YAREN_PROVIDER_PORTS || "11434,1234,8080").split(",").map(Number);
 export const PROVIDERS = [
   { id: "ollama", label: "Ollama", kind: "ollama" as const, base: `http://${HOST}:${ports[0]}` },
@@ -32,8 +38,8 @@ export type Provider = (typeof PROVIDERS)[number];
 const ALLOWED_PORTS = new Set(ports);
 
 /**
- * Dışarı giden TEK fetch yolu. 127.0.0.1 dışına ya da izinli portlar dışına istek atmaz.
- * Bulut / relay / senkron bu sayede kodda mümkün değil.
+ * Yerel sağlayıcılar için fetch: 127.0.0.1 ve izinli portlar dışına istek atmaz.
+ * Kullanıcının seçtiği Özel sağlayıcı için ayrı, tek-köken kilitli fetch providers.ts'te.
  */
 export function localFetch(url: string, init?: RequestInit): Promise<Response> {
   const u = new URL(url);

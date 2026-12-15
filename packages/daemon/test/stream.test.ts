@@ -48,12 +48,13 @@ describe("Kabul: Durdur → streaming kesilir", () => {
     expect((await (await fetch(`${d.base}/sessions/${session.id}`)).json()).running).toBe(false);
   });
 
-  test("Ollama yoksa LM Studio'ya düşer (fallback zinciri)", async () => {
-    // 14161 boş (ollama yok), 14162 OpenAI uyumlu sahte LM Studio
+  test("seçili sağlayıcı dışına geçilmez: Ollama seçili+kapalı, LM Studio açık → 'Model yok' + gerçek hata", async () => {
+    let lmHits = 0;
     const lm = Bun.serve({
       hostname: "127.0.0.1",
       port: 14162,
       fetch(req) {
+        lmHits++;
         const u = new URL(req.url);
         if (u.pathname === "/v1/models") return Response.json({ data: [{ id: "qwen-lm" }] });
         const body = `data: ${JSON.stringify({ choices: [{ delta: { content: "LM cevabı" } }] })}\n\ndata: [DONE]\n\n`;
@@ -62,8 +63,17 @@ describe("Kabul: Durdur → streaming kesilir", () => {
     });
     const d2 = await startDaemon({ port: 14201, providerPorts: [14161, 14162, 14163], env: ydo.env });
     try {
-      const { session } = await (await post(d2.base, "/sessions", { title: "fb" })).json();
-      const events = await readSse(await post(d2.base, "/chat/stream", { session: session.id, text: "selam" }));
+      const { session } = await (await post(d2.base, "/sessions", { title: "tek" })).json();
+      // varsayılan seçim Ollama (14161, kapalı)
+      let events = await readSse(await post(d2.base, "/chat/stream", { session: session.id, text: "selam" }));
+      expect(events.map((e) => e.ev)).toContain("no_model");
+      expect(events.map((e) => e.ev)).not.toContain("token");
+      expect(events.find((e) => e.ev === "no_model")!.data.tried[0]).toContain("Bağlanamadı");
+      expect(lmHits).toBe(0); // diğer sağlayıcıya hiç istek gitmedi
+
+      // kullanıcı LM Studio'yu seçer → artık sadece o çalışır
+      expect((await post(d2.base, "/settings/model", { provider: "lmstudio" })).status).toBe(200);
+      events = await readSse(await post(d2.base, "/chat/stream", { session: session.id, text: "selam" }));
       expect(events.find((e) => e.ev === "meta")?.data.provider).toBe("LM Studio");
       expect(events.filter((e) => e.ev === "token").map((e) => e.data.text).join("")).toBe("LM cevabı");
     } finally {

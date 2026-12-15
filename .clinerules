@@ -1,9 +1,15 @@
 # Yaren Linux Dive — ajan kuralları (bu depo üzerinde çalışan her ajan için)
 
 ## Kesin kurallar
-- SIFIR bulut / mobil / relay / auth / senkron. Hesap, telemetri, uzak API EKLEME.
+- SIFIR bulut / mobil / relay / auth / senkron. Hesap, telemetri EKLEME.
 - Ağ trafiği yalnızca: 127.0.0.1:4096 (daemon), 127.0.0.1:11434 (Ollama), 127.0.0.1:1234 (LM Studio),
   127.0.0.1:8080 (llama-server). Daemon'da dışarı istek yalnızca `localFetch` (packages/daemon/src/config.ts) ile yapılır.
+- TEK İSTİSNA: kullanıcının Ayarlar > Model'de kendisinin girip SEÇTİĞİ Özel OpenAI-uyumlu sağlayıcı.
+  Sadece seçiliyken, sadece o kökene (activeProvider().fetch), uzaksa https zorunlu, yönlendirme izlenmez.
+  Arka planda yoklanmaz. Ekran görüntüsü uzak sağlayıcıya varsayılan GÖNDERİLMEZ.
+- Model sağlayıcı: kullanıcı ne seçtiyse o. Fallback/yedek zinciri YOK. Bağlanamazsa gerçek hata gösterilir.
+- API anahtarı sadece ~/.local/share/yaren-linux-dive/.env (600). DB'ye, log'a, audit'e, API yanıtına yazılmaz;
+  `registerSecret` ile kayıtlıdır, `redact` birebir maskeler. Sandbox (bwrap) bu dosyayı ve veri dizinini görmez.
 - Sırlar / token asla log'a, git'e, chat'e yazılmaz. Audit ve dışa yazılan her metin `redact()` ten geçer.
 - Canlı fare/tıklama/yazma varsayılan KAPALI (dry-run). Canlı mod daemon her açıldığında kapalı başlar.
 - click / type / exec / file_write / mcp → izin kartı + audit.log. Reddedilen işlem asla çalışmaz.

@@ -17,9 +17,16 @@ const PATTERNS: [RegExp, string][] = [
   ],
 ];
 
+/** Bilinen gerçek sırlar (ör. .env'deki API anahtarı) — biçimi ne olursa olsun birebir maskelenir. */
+const known = new Set<string>();
+export function registerSecret(s: string | null | undefined) {
+  if (s && s.length >= 6) known.add(s);
+}
+
 export function redact(text: string): string {
   if (!text) return text;
   let out = text;
+  for (const s of known) out = out.split(s).join("[GİZLİ]");
   for (const [re, rep] of PATTERNS) out = out.replace(re, rep);
   return out;
 }

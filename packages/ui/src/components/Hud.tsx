@@ -19,40 +19,52 @@ export function Hud({ onWorkspace }: { onWorkspace: () => void }) {
   const noModel = useStore((s) => s.noModel);
   const live = useStore((s) => s.live);
   const mode = useStore((s) => s.mode);
+  const messages = useStore((s) => s.messages);
+  const session = useStore((s) => s.sessions.find((x) => x.id === s.activeId));
   const [task, setTask] = useState("");
   const [capture, setCapture] = useState(true);
   const input = useRef<HTMLInputElement>(null);
 
+  // Görev bu HUD'dan ya da Workspace'ten başlatılmış olabilir → daemon'un oturum durumu da sayılır
+  const running = streaming || session?.status === "running" || session?.status === "waiting";
+  const lastTask = [...messages].reverse().find((m) => m.role === "user")?.content ?? null;
+  const last3 = steps.slice(-3);
+  const lastLine = draft.split("\n").filter(Boolean).at(-1);
+
   useEffect(() => {
     actions.pollWindow();
+    actions.syncActive();
     const t = setInterval(() => document.visibilityState === "visible" && actions.pollWindow(), 4000);
-    const focus = () => (actions.pollWindow(), input.current?.focus());
-    window.addEventListener("focus", focus);
+    const onFocus = () => {
+      actions.pollWindow();
+      actions.syncActive(); // Workspace'te seçili oturum → son görev + adımlar güncel
+      input.current?.focus();
+    };
+    window.addEventListener("focus", onFocus);
     input.current?.focus();
-    return () => (clearInterval(t), window.removeEventListener("focus", focus));
+    return () => (clearInterval(t), window.removeEventListener("focus", onFocus));
   }, []);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") streaming ? actions.stop() : window.yaren?.hideHud();
+      if (e.key !== "Escape") return;
+      if (running) actions.stop();
+      else window.yaren?.hideHud();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [streaming]);
+  }, [running]);
 
   const go = () => {
-    if (!task.trim() || streaming) return;
+    if (!task.trim() || running) return;
     actions.send(task.trim(), { capture });
     setTask("");
   };
 
-  const last3 = steps.slice(-3);
-  const lastLine = draft.split("\n").filter(Boolean).at(-1);
-
   return (
     <div className="h-full w-full p-2">
       <div className="h-full w-full rounded-2xl border border-line bg-bg/90 backdrop-blur-md shadow-2xl flex flex-col overflow-hidden">
-        <div className="flex items-center gap-2 px-4 h-9 border-b border-line text-[12px]">
+        <div className="flex items-center gap-2 px-4 h-9 shrink-0 border-b border-line text-[12px]">
           <span className="label">Pencere</span>
           <span className={`truncate flex-1 ${win?.ok ? "text-text" : "text-muted"}`}>
             {win ? (win.ok ? `${win.title} · ${win.app}` : win.error) : "okunuyor…"}
@@ -64,38 +76,49 @@ export function Hud({ onWorkspace }: { onWorkspace: () => void }) {
           <ContextBar compact />
         </div>
 
-        <div className="flex items-center gap-2 px-3 py-2">
+        <div className="flex items-center gap-2 px-3 py-2 shrink-0">
           <button className={`btn-ghost h-8 ${capture ? "text-text" : ""}`} title={capture ? "Ekran görüntüsü eklenecek" : "Ekran görüntüsü yok"} onClick={() => setCapture((c) => !c)}>
             <IconScreen size={15} />
           </button>
           <input
             ref={input}
             className="flex-1 bg-transparent outline-none text-[14px] placeholder:text-muted"
-            placeholder="Görev ver…  (Enter: gönder · Esc: kapat)"
+            placeholder="Görev ver…  (Enter: gönder · Esc: durdur/kapat)"
             value={task}
             onChange={(e) => setTask(e.target.value)}
             onKeyDown={(e) => e.key === "Enter" && !e.nativeEvent.isComposing && go()}
           />
-          {streaming ? (
-            <button className="btn-primary" onClick={() => actions.stop()}>
-              <IconStop size={14} /> Durdur
-            </button>
-          ) : (
-            <button className="btn-primary" onClick={go} disabled={!task.trim()}>
-              <IconSend size={14} />
-            </button>
-          )}
-          <button className="btn" onClick={onWorkspace} title="Workspace'e geç">
-            <IconPanel size={14} /> Workspace
+          <button className={running ? "btn" : "btn-primary"} onClick={go} disabled={!task.trim() || running} title="Gönder">
+            <IconSend size={14} />
+          </button>
+          {/* Durdur her zaman yerinde; yalnızca çalışan görev varken etkin */}
+          <button className={running ? "btn-primary" : "btn"} onClick={() => actions.stop()} disabled={!running} title="Durdur (Esc)">
+            <IconStop size={14} /> Durdur
+          </button>
+          <button className="btn" onClick={onWorkspace} title="Workspace'e Geç">
+            <IconPanel size={14} /> Workspace'e Geç
           </button>
         </div>
 
-        <div className="flex-1 min-h-0 overflow-y-auto px-4 pb-3 flex flex-col gap-1.5">
+        <div className="flex items-center gap-2 px-4 h-7 shrink-0 border-t border-line text-[12px]">
+          <span className="label shrink-0">Son görev</span>
+          <span className={`truncate flex-1 ${lastTask ? "text-text" : "text-muted"}`} title={lastTask ?? undefined}>
+            {lastTask ?? "Henüz görev yok"}
+          </span>
+          {running && (
+            <span className="shrink-0 text-muted flex items-center gap-1">
+              <span className="inline-block size-1.5 rounded-full bg-muted animate-pulse" />
+              {session?.status === "waiting" ? "Seni bekliyor" : "Çalışıyor"}
+            </span>
+          )}
+        </div>
+
+        <div className="flex-1 min-h-0 overflow-y-auto px-4 pt-1 pb-3 flex flex-col gap-1.5">
           {pending[0] && <PermissionCard card={pending[0]} compact />}
-          {noModel && !streaming && <div className="text-text text-[12px]">Model yok — yerel model bulunamadı, cevap üretilmedi.</div>}
-          {last3.length === 0 && !streaming && !noModel && <div className="text-muted text-[12px]">Henüz adım yok.</div>}
+          {noModel && !running && <div className="text-text text-[12px]">Model yok — yerel model bulunamadı, cevap üretilmedi.</div>}
+          {last3.length === 0 && !streaming && <div className="text-muted text-[12px]">Henüz adım yok.</div>}
           {last3.map((s) => (
-            <div key={s.id} className="text-muted text-[12px] truncate">
+            <div key={s.id} className="text-muted text-[12px] truncate" title={s.text}>
               <span className="mono mr-2">·</span>
               {s.text}
             </div>

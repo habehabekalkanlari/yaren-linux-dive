@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { HOME_DIR } from "./config";
+import { DATA_DIR, ENV_PATH, HOME_DIR } from "./config";
 import { redact } from "./redact";
 
 /**
@@ -17,7 +17,10 @@ export function sandboxArgv(argv: string[], cwd: string): string[] {
     .map((d) => join(HOME_DIR, d))
     .filter((d) => existsSync(d))
     .flatMap((d) => ["--tmpfs", d]);
-  return [bwrap, "--dev-bind", "/", "/", ...masks, "--unshare-net", "--die-with-parent", "--chdir", cwd, "--", ...argv];
+  // API anahtarı (.env) ve veri dizini (dive.db, audit.log) ajan komutlarına görünmez
+  const secrets = [ENV_PATH].filter((f) => existsSync(f)).flatMap((f) => ["--ro-bind", "/dev/null", f]);
+  const data = existsSync(DATA_DIR) ? ["--tmpfs", DATA_DIR] : [];
+  return [bwrap, "--dev-bind", "/", "/", ...masks, ...data, ...secrets, "--unshare-net", "--die-with-parent", "--chdir", cwd, "--", ...argv];
 }
 
 const CLEAN_ENV_KEYS = ["PATH", "HOME", "LANG", "LC_ALL", "TERM", "USER", "SHELL", "XDG_RUNTIME_DIR"];

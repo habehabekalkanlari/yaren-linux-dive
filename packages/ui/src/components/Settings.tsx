@@ -3,6 +3,7 @@ import { actions } from "../actions";
 import { api } from "../api";
 import { useStore } from "../store";
 import { IconGear, IconX } from "./Icons";
+import { ModelSettings } from "./ModelSettings";
 
 type Health = {
   version: string;
@@ -29,6 +30,11 @@ export function Settings() {
   useEffect(() => {
     if (open) api<Health>("/health").then(setHealth).catch(() => setHealth(null));
   }, [open]);
+  useEffect(() => {
+    const onOpen = () => setOpen(true); // "Model yok" butonu → Ayarlar > Model
+    window.addEventListener("yaren:open-settings", onOpen);
+    return () => window.removeEventListener("yaren:open-settings", onOpen);
+  }, []);
 
   return (
     <>
@@ -37,7 +43,7 @@ export function Settings() {
       </button>
       {open && (
         <div className="fixed inset-0 z-40 bg-black/50 flex items-center justify-center" onClick={() => setOpen(false)}>
-          <div className="card w-[520px] max-h-[80vh] overflow-y-auto p-5 flex flex-col gap-4" onClick={(e) => e.stopPropagation()}>
+          <div className="card w-[600px] max-h-[85vh] overflow-y-auto p-5 flex flex-col gap-4" onClick={(e) => e.stopPropagation()}>
             <div className="flex items-center justify-between">
               <span className="font-medium">Ayarlar</span>
               <button className="btn-ghost" onClick={() => setOpen(false)}>
@@ -56,14 +62,9 @@ export function Settings() {
             </div>
 
             <div className="flex flex-col gap-1.5">
-              <span className="label">Model sağlayıcıları (yedek sırası)</span>
-              {health?.providers.map((p) => (
-                <div key={p.id} className="flex items-center gap-2 mono">
-                  <span className={`size-1.5 rounded-full ${p.up ? "bg-text" : "bg-line"}`} />
-                  <span className="w-24">{p.label}</span>
-                  <span className="text-muted">{p.up ? `${p.models} model` : p.error}</span>
-                </div>
-              )) ?? <span className="text-muted">…</span>}
+              <span className="label">Model</span>
+              <span className="text-[12px] text-muted">Hangisini seçersen sadece o çalışır; diğerleri kapalı kalır, yedeğe geçilmez.</span>
+              <ModelSettings />
             </div>
 
             <div className="flex flex-col gap-1.5">

@@ -26,11 +26,18 @@ export const actions = {
     else set({ activeId: null, messages: [] });
   },
 
+  /** Sadece Ayarlar > Model'de seçili sağlayıcıyı yoklar; hata metni olduğu gibi gösterilir. */
   async refreshModels() {
     try {
-      const r = await api<{ models: ModelEntry[] }>("/models");
-      const keep = r.models.some((m) => m.id === get().model) ? get().model : null;
-      set({ models: r.models, modelsLoaded: true, model: keep, noModel: r.models.length ? null : { tried: get().noModel?.tried ?? [] } });
+      const r = await api<{ models: ModelEntry[]; active: string | null; empty: boolean; selected: NonNullable<State["provider"]> & { error?: string } }>("/models");
+      const sel = r.selected;
+      set({
+        models: r.models,
+        modelsLoaded: true,
+        model: r.active,
+        provider: { id: sel.id, label: sel.label, remote: sel.remote, up: sel.up, error: sel.error },
+        noModel: r.empty ? { tried: [`${sel.label}: ${sel.error ?? "model yok"}`] } : null,
+      });
     } catch {
       set({ modelsLoaded: true });
     }
@@ -75,7 +82,7 @@ export const actions = {
     const optimistic: Message = { id: -Date.now(), session_id: id, role: "user", content: text, meta: null, created_at: Date.now() };
     set((s) => ({ streaming: true, draft: "", error: null, noModel: null, messages: isCmd ? s.messages : [...s.messages, optimistic] }));
     try {
-      await postStream("/chat/stream", { session: id, text, model: get().model, capture: opts.capture }, (ev, d) => onChatEvent(id!, ev, d), ctrl.signal);
+      await postStream("/chat/stream", { session: id, text, capture: opts.capture }, (ev, d) => onChatEvent(id!, ev, d), ctrl.signal);
     } catch (e) {
       if (!ctrl.signal.aborted) set({ error: (e as Error).message });
     } finally {
@@ -118,16 +125,22 @@ export const actions = {
     window.yaren?.setHotkey(r.hotkey);
   },
 
-  setModel(model: string | null) {
-    if (model) localStorage.setItem("yaren.model", model);
-    else localStorage.removeItem("yaren.model");
+  /** Seçili (yerel) sağlayıcı içinde model değiştir — daemon'a kaydedilir. */
+  async setModel(model: string | null) {
     set({ model });
+    await api("/settings/model", { body: { model } }).catch((e) => set({ error: (e as Error).message }));
   },
 
   setDrawer(d: State["drawer"]) {
     if (d) localStorage.setItem("yaren.drawer", d);
     else localStorage.removeItem("yaren.drawer");
     set({ drawer: d });
+  },
+
+  /** HUD odaklanınca: Workspace'te seçili oturumu (ortak localStorage) aç, mesaj/adımları tazele. */
+  async syncActive() {
+    const id = localStorage.getItem("yaren.active") ?? get().activeId;
+    if (id) await actions.open(id).catch(() => {});
   },
 
   async pollWindow() {
@@ -155,6 +168,7 @@ function onEvent(ev: string, d: any) {
   else if (ev === "mode") set({ mode: d.mode });
   else if (ev === "live") set({ live: d.live });
   else if (ev === "settings") set({ hotkey: d.hotkey });
+  else if (ev === "model_config") actions.refreshModels();
   else if (ev === "step" && d.session === get().activeId) set((s) => ({ steps: [...s.steps, d].slice(-20) }));
   else if (ev === "sessions") api<{ sessions: Session[] }>("/sessions").then((r) => set({ sessions: r.sessions })).catch(() => {});
 }

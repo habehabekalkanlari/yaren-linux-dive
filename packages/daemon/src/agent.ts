@@ -4,6 +4,7 @@ import { parseComposer, SLASH_COMMANDS } from "./composer";
 import { activeWindow, captureScreen, type Capture } from "./desktop";
 import { estimateTokens, NoModelError, resolveModel, streamChat, type ChatMsg } from "./models";
 import type { Security } from "./security";
+import type { Db } from "./db";
 import type { Sessions } from "./sessions";
 
 export type Emit = (event: string, data: unknown) => void;
@@ -55,8 +56,8 @@ function mapToScreen(a: Action, cap: Capture | null): Action {
   return { ...a, x: Math.round(a.x * fx), y: Math.round(a.y * fy) };
 }
 
-type Deps = { sessions: Sessions; sec: Security; broadcast: Emit };
-type Req = { session: string; text: string; model?: string | null; capture?: boolean };
+type Deps = { sessions: Sessions; sec: Security; broadcast: Emit; db: Db };
+type Req = { session: string; text: string; capture?: boolean };
 
 export async function runChat(deps: Deps, req: Req, emit: Emit, signal: AbortSignal) {
   const { sessions, sec, broadcast } = deps;
@@ -104,21 +105,22 @@ export async function runChat(deps: Deps, req: Req, emit: Emit, signal: AbortSig
   for (const f of parsed.files) step(f.content !== null ? `@${f.path} eklendi` : `@${f.path} eklenmedi: ${f.error}`, f.content !== null ? "file" : "deny");
   for (const sk of parsed.skills) step(sk.content ? `$${sk.name} becerisi yüklendi` : `$${sk.name} becerisi bulunamadı`, "skill");
 
-  // Model (fallback zinciri). Yoksa UYDURMA YOK.
+  // SADECE Ayarlar > Model'de seçili sağlayıcı. Bağlanamazsa gerçek hata; başka sağlayıcıya geçilmez, cevap uydurulmaz.
   let chosen;
   try {
-    chosen = await resolveModel(req.model ?? s.model);
+    chosen = await resolveModel(deps.db);
   } catch (e) {
     if (e instanceof NoModelError) {
-      sessions.addMessage(s.id, "system", "Model yok", { tried: e.tried });
-      emit("no_model", { message: "Model yok", tried: e.tried });
+      const tried = [`${e.provider}: ${e.reason}`];
+      sessions.addMessage(s.id, "system", "Model yok", { tried });
+      emit("no_model", { message: "Model yok", tried });
       return emit("done", { reason: "no_model" });
     }
     throw e;
   }
   const modelName = `${chosen.provider.id}/${chosen.model}`;
-  emit("meta", { provider: chosen.provider.label, model: chosen.model, id: modelName, fallback: chosen.tried });
-  if (chosen.tried.length) step(`Yedek modele geçildi: ${chosen.provider.label} (${chosen.tried.join("; ")})`, "info");
+  emit("meta", { provider: chosen.provider.label, model: chosen.model, id: modelName, remote: chosen.provider.remote });
+  if (chosen.provider.remote) step(`Uzak sağlayıcı: ${chosen.provider.label} — mesaj bu makineden çıkıyor`, "info");
 
   await converse({ deps, s, parsed, wantCapture, chosen, modelName, emit, signal, step });
 }
@@ -141,7 +143,9 @@ async function converse(o: {
   const aw = await activeWindow();
   const windowText = aw.ok ? `${aw.title} [${aw.app}]` : aw.error;
   let cap: Capture | null = null;
-  if (o.wantCapture) {
+  if (o.wantCapture && !chosen.provider.allowImages) {
+    step(`Ekran görüntüsü gönderilmedi: ${chosen.provider.label} uzak sağlayıcı (Ayarlar > Model'den izin verilebilir)`, "deny");
+  } else if (o.wantCapture) {
     const c = await captureScreen();
     if (c.ok) {
       cap = c;

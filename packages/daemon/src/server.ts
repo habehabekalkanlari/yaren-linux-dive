@@ -10,10 +10,13 @@ import { audit, tailAudit } from "./audit";
 import { listSkills, SLASH_COMMANDS } from "./composer";
 import { ALLOWED_HOSTS, ALLOWED_ORIGINS, AUDIT_PATH, CONTEXT_WARN_TOKENS, DATA_DIR, HOST, PORT, UI_DIST, WORKTREE_ROOT } from "./config";
 import { getSetting, openDb, setSetting } from "./db";
-import { activeWindow, captureScreen, screenScale, ydotoolStatus } from "./desktop";
+import { activeWindow, captureScreen, rememberForeignWindow, screenScale, ydotoolStatus } from "./desktop";
 import { status as gitStatus } from "./git";
 import { listAllTools, stopAllMcp } from "./mcp";
-import { probeProviders } from "./models";
+import { describeError, listModels } from "./models";
+import { testConnection } from "./model_test";
+import { activeProvider, getModelConfig, mergeConfig, publicConfig, saveModelConfig } from "./providers";
+import { registerSecret } from "./redact";
 import { MODE_LABEL, MODES, Security, type Mode } from "./security";
 import { Sessions } from "./sessions";
 import { attach, createTerminal, getTerminal, killAllTerminals, killTerminal, resizeTerminal, writeTerminal } from "./terminal";
@@ -112,9 +115,27 @@ const routes: [string, RegExp, Route][] = [];
 const on = (method: string, path: string, h: Route) =>
   routes.push([method, new RegExp("^" + path.replace(/:[a-z]+/g, "([^/]+)") + "$"), h]);
 
+/** Seçili sağlayıcının durumu — sadece o yoklanır, diğerlerine hiç istek gitmez. */
+async function selectedStatus(timeoutMs = 1500) {
+  const cfg = getModelConfig(db);
+  const p = activeProvider(cfg);
+  if ("error" in p) return { id: cfg.provider, label: cfg.provider, up: false, models: [] as string[], error: p.error, remote: false };
+  if (p.id === "custom") {
+    // Uzak sağlayıcıyı arka planda yoklamayız (her açılışta dışarı istek atılmasın). Test Et ile denenir.
+    return { id: p.id, label: p.label, up: !!cfg.custom.model, models: cfg.custom.model ? [cfg.custom.model] : [], error: cfg.custom.model ? undefined : "Model adı girilmedi", remote: p.remote };
+  }
+  try {
+    const models = await listModels(p, timeoutMs);
+    return { id: p.id, label: p.label, up: true, models, error: models.length ? undefined : "Yüklü model yok", remote: false };
+  } catch (e) {
+    return { id: p.id, label: p.label, up: false, models: [] as string[], error: describeError(e), remote: false };
+  }
+}
+
 on("GET", "/health", async () => {
-  const [providers, ydo] = await Promise.all([probeProviders(800), ydotoolStatus()]);
-  const anyModel = providers.some((p) => p.up && p.models.length);
+  const [sel, ydo] = await Promise.all([selectedStatus(800), ydotoolStatus()]);
+  const anyModel = sel.up && sel.models.length > 0;
+  const providers = [{ id: sel.id, label: sel.label, up: sel.up, models: sel.models.length, error: sel.error, selected: true, remote: sel.remote }];
   return json({
     ok: true,
     name: "yaren-linux-dive",
@@ -124,7 +145,7 @@ on("GET", "/health", async () => {
     session_type: process.env.XDG_SESSION_TYPE ?? null,
     desktop: process.env.XDG_CURRENT_DESKTOP ?? null,
     model: anyModel ? "var" : "Model yok",
-    providers: providers.map(({ id, label, up, models, error }) => ({ id, label, up, models: models.length, error })),
+    providers,
     ydotool: ydo,
     live: sec.liveMode,
     mode: sec.mode,
@@ -146,9 +167,35 @@ on("GET", "/events", () => {
 });
 
 on("GET", "/models", async () => {
-  const providers = await probeProviders();
-  const models = providers.flatMap((p) => p.models.map((m) => ({ id: `${p.id}/${m}`, provider: p.label, name: m })));
-  return json({ providers, models, empty: models.length === 0, contextWarn: CONTEXT_WARN_TOKENS });
+  const sel = await selectedStatus();
+  const cfg = getModelConfig(db);
+  const models = sel.models.map((m) => ({ id: m, provider: sel.label, name: m }));
+  const active = sel.id === "custom" ? cfg.custom.model || null : (cfg.model ?? sel.models[0] ?? null);
+  return json({ selected: sel, models, active, empty: !sel.up || models.length === 0, contextWarn: CONTEXT_WARN_TOKENS });
+});
+
+/* ---- Ayarlar > Model ---- */
+on("GET", "/settings/model", () => json(publicConfig(db)));
+on("POST", "/settings/model", async (req) => {
+  const b = await body(req);
+  const r = saveModelConfig(db, { provider: b.provider, model: b.model, custom: b.custom, apiKey: b.apiKey });
+  if (!r.ok) return bad(r.error);
+  const pc = publicConfig(db);
+  // audit: sağlayıcı değişimi (anahtar ASLA; sadece var/yok)
+  audit({ model: null, action: "model_ayari", command: `${pc.provider} ${pc.provider === "custom" ? pc.custom.baseUrl + " " + pc.custom.model : (pc.model ?? "otomatik")}`, result: `kaydedildi (anahtar: ${pc.custom.hasApiKey ? "var" : "yok"})` });
+  broadcast("model_config", { provider: pc.provider });
+  return json(pc);
+});
+on("POST", "/settings/model/test", async (req) => {
+  const b = await body(req);
+  // Formdaki (kaydedilmemiş) değerlerle test; anahtar verilmediyse .env'deki kullanılır
+  const m = mergeConfig(getModelConfig(db), { provider: b.provider, model: b.model, custom: b.custom });
+  if (!m.ok) return json({ ok: false, provider: b.provider ?? "?", address: "—", stage: "ayar", error: m.error, ms: 0 });
+  const key = typeof b.apiKey === "string" && b.apiKey.trim() ? b.apiKey.trim() : undefined;
+  if (key) registerSecret(key);
+  const r = await testConnection(m.config, key);
+  audit({ model: null, action: "baglanti_testi", command: `${r.provider} ${r.address}`, result: r.ok ? `bağlandı (${r.ms} ms)` : `bağlanamadı: ${r.error}` });
+  return json(r);
 });
 
 /* ---- oturumlar ---- */
@@ -187,7 +234,7 @@ on("POST", "/chat/stream", async (req) => {
   return sse(
     async (emit) => {
       try {
-        await runChat({ sessions, sec, broadcast }, { session: b.session, text: b.text, model: b.model, capture: !!b.capture }, emit, ctrl.signal);
+        await runChat({ sessions, sec, broadcast, db }, { session: b.session, text: b.text, capture: !!b.capture }, emit, ctrl.signal);
       } finally {
         if (sessions.running.get(b.session) === ctrl) sessions.running.delete(b.session);
         // Her durumda (bitti / Durdur / model yok / hata) session.json + diff.patch diske yazılır
@@ -212,6 +259,7 @@ on("POST", "/screen/capture", async (req) => {
   return json(r, r.ok ? 200 : 503);
 });
 on("GET", "/window/active", async () => json(await activeWindow()));
+on("POST", "/window/remember", async () => (await rememberForeignWindow(), json({ ok: true })));
 on("GET", "/screen/info", async () => json({ scale: await screenScale() }));
 
 /* ---- girdi: dry-run + izin kartı + audit runAction içinde ---- */
@@ -304,7 +352,7 @@ const CSP = [
   `connect-src 'self' ws://${HOST}:${PORT}`,
   "img-src 'self' data:",
   "style-src 'self' 'unsafe-inline'",
-  "font-src 'self'",
+  "font-src 'self' data:", // Vite küçük font dosyalarını data: olarak gömer
   "script-src 'self'",
   "object-src 'none'",
   "base-uri 'none'",

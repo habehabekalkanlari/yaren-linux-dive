@@ -64,10 +64,31 @@ function createMain() {
 }
 
 function showWorkspace() {
-  hud?.hide();
+  mainHiddenByHud = false;
+  hud?.hide({ restore: false });
   if (!main || main.isDestroyed()) createMain();
   main.show();
   main.focus();
+}
+
+// HUD açıkken ana pencere arkada kalmaz: gizlenir (tray'de yaşar).
+// HUD kapanınca yalnızca kullanıcı o an Workspace'teyse geri gelir; başka uygulamadaysa
+// Workspace'i onun üstüne fırlatmayız (tray → Göster / Workspace'e Geç ile açılır).
+let mainHiddenByHud = false;
+function hideMainForHud() {
+  mainHiddenByHud = false;
+  if (main && !main.isDestroyed() && main.isVisible()) {
+    mainHiddenByHud = main.isFocused() && !main.isMinimized();
+    main.hide();
+  }
+}
+function restoreMainAfterHud() {
+  if (!mainHiddenByHud) return;
+  mainHiddenByHud = false;
+  if (main && !main.isDestroyed()) {
+    main.show();
+    main.focus();
+  }
 }
 
 function sendHotkeyStatus(s) {
@@ -99,7 +120,14 @@ app.whenReady().then(async () => {
 
   createMain();
   // HUD penceresi ilk kısayolda tembel oluşturulur (~100MB RAM tasarrufu)
-  hud = new QuakeHud({ url: `${DAEMON}/`, preload, onStatus: sendHotkeyStatus, onCreate: (w) => hardenContents(w.webContents) });
+  hud = new QuakeHud({
+    url: `${DAEMON}/`,
+    preload,
+    onStatus: sendHotkeyStatus,
+    onCreate: (w) => hardenContents(w.webContents),
+    onShow: hideMainForHud,
+    onHide: restoreMainAfterHud,
+  });
   hud.register(hotkey);
   trayApi = createTray({
     assets: join(HERE, "assets"),

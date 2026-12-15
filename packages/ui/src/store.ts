@@ -17,7 +17,8 @@ export type State = {
   live: boolean;
   models: ModelEntry[];
   modelsLoaded: boolean;
-  model: string | null; // seçili "provider/model" ya da null = otomatik (fallback zinciri)
+  model: string | null; // seçili sağlayıcıdaki aktif model (daemon'da kalıcı)
+  provider: { id: string; label: string; remote: boolean; up: boolean; error?: string } | null;
   noModel: { tried: string[] } | null;
   ctx: Ctx | null;
   window: ActiveWindow | null;
@@ -40,7 +41,8 @@ let state: State = {
   live: false,
   models: [],
   modelsLoaded: false,
-  model: localStorage.getItem("yaren.model") || null,
+  model: null,
+  provider: null,
   noModel: null,
   ctx: null,
   window: null,

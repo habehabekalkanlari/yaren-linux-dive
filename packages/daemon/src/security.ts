@@ -1,6 +1,6 @@
 import { realpathSync } from "node:fs";
 import { basename, isAbsolute, join, normalize, resolve } from "node:path";
-import { HOME_DIR } from "./config";
+import { DATA_DIR, HOME_DIR } from "./config";
 import { audit } from "./audit";
 import { redact } from "./redact";
 import type { Db, PermissionRow } from "./db";
@@ -17,8 +17,8 @@ export const MODE_LABEL: Record<Mode, string> = {
 
 export type ActionKind = "click" | "type" | "exec" | "file_write" | "mcp" | "mouse_move";
 
-/** Varsayılan DENY — hiçbir mod bunları açamaz. */
-const DENY_DIRS = [".config", ".ssh", ".gnupg"].map((d) => join(HOME_DIR, d));
+/** Varsayılan DENY — hiçbir mod bunları açamaz. Veri dizini (API anahtarı .env, dive.db) dahil. */
+const DENY_DIRS = [...[".config", ".ssh", ".gnupg"].map((d) => join(HOME_DIR, d)), DATA_DIR];
 
 function canonical(p: string): string {
   const abs = normalize(isAbsolute(p) ? p : resolve(p));

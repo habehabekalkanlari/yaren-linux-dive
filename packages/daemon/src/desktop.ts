@@ -171,11 +171,34 @@ let awCache: { v: ActiveWindow; at: number } | null = null;
  * KDE Wayland: KWin betiği yükleyip workspace.activeWindow'u journal'a basar, oradan okuruz.
  * Başarısızsa ASLA tahmin etmeyiz: "Pencere okunamadı".
  */
+/** Yaren'in kendi pencereleri (Workspace / HUD) bağlam sayılmaz. */
+const SELF_APPS = new Set(["io.yaren.linuxdive", "yaren linux dive", "electron"]);
+const isSelf = (w: ActiveWindow) => w.ok && (SELF_APPS.has(w.app.toLowerCase()) || w.pid === process.ppid);
+let lastForeign: { v: ActiveWindow & { ok: true }; at: number } | null = null;
+
+/**
+ * Aktif pencere. Odak Yaren'deyse (HUD açılınca hep öyle) son görülen yabancı pencere döner,
+ * kaynakta "son" olarak işaretlenir. Hiç görülmediyse tahmin yok: "Pencere okunamadı".
+ */
 export async function activeWindow(): Promise<ActiveWindow> {
   if (awCache && Date.now() - awCache.at < 1500) return awCache.v;
-  const v = await readActiveWindow();
+  const raw = await readActiveWindow();
+  let v: ActiveWindow = raw;
+  if (raw.ok && !isSelf(raw)) lastForeign = { v: raw, at: Date.now() };
+  else if (isSelf(raw)) {
+    v = lastForeign && Date.now() - lastForeign.at < 10 * 60_000
+      ? { ...lastForeign.v, source: "kwin (son yabancı pencere)" }
+      : { ok: false, error: "Pencere okunamadı (odak Yaren'de, önceki pencere bilinmiyor)" };
+  }
   awCache = { v, at: Date.now() };
   return v;
+}
+
+/** Odak Yaren'e geçmeden önce çağrılır (HUD açılışı): o anki pencereyi hatırla. */
+export async function rememberForeignWindow() {
+  awCache = null;
+  const raw = await readActiveWindow();
+  if (raw.ok && !isSelf(raw)) lastForeign = { v: raw, at: Date.now() };
 }
 
 async function readActiveWindow(): Promise<ActiveWindow> {

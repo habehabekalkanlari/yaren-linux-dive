@@ -4,8 +4,8 @@
 // (tek örnek kilidi ikinci süreci ana sürece yönlendirir).
 import { BrowserWindow, globalShortcut, screen } from "electron";
 
-const HUD_W = 720;
-const HUD_H = 210;
+const HUD_W = 760;
+const HUD_H = 262; // başlık + görev satırı + Son görev + 3 adım
 
 /** KDE/insan biçimi → Electron accelerator. "Super+Space" → "Super+Space", "Meta+Space" → "Super+Space" */
 export function toAccelerator(s) {
@@ -17,7 +17,13 @@ export function toAccelerator(s) {
 }
 
 export class QuakeHud {
-  /** @param {{ url: string, preload: string, onStatus: (s: {accel: string, ok: boolean, via: string}) => void, onCreate?: (w: BrowserWindow) => void }} o */
+  /**
+   * @param {{ url: string, preload: string,
+   *   onStatus: (s: {accel: string, ok: boolean, via: string}) => void,
+   *   onCreate?: (w: BrowserWindow) => void,
+   *   onShow?: () => void,   // HUD açılmadan hemen önce (ana pencereyi gizlemek için)
+   *   onHide?: () => void }} o  // HUD kapandıktan sonra (Workspace'e Geç hariç)
+   */
   constructor(o) {
     this.o = o;
     this.win = null;
@@ -58,26 +64,46 @@ export class QuakeHud {
     this.win.loadURL(`${this.o.url}?mode=hud`);
     this.win.on("blur", () => {
       // Quake hissi: odak kaybında gizle (izin kartı bekliyorsa da Workspace'te görünür)
-      if (this.win && !this.win.isDestroyed() && !this.win.webContents.isDevToolsOpened()) this.win.hide();
+      if (this.win && !this.win.isDestroyed() && !this.win.webContents.isDevToolsOpened()) this.hide();
     });
     return this.win;
   }
 
+  isOpen() {
+    return !!this.win && !this.win.isDestroyed() && this.win.isVisible();
+  }
+
   toggle() {
     const w = this.create();
-    if (w.isVisible() && w.isFocused()) w.hide();
+    if (w.isVisible() && w.isFocused()) this.hide();
     else this.show();
   }
 
-  show() {
+  async show() {
     const w = this.create();
-    const show = () => (w.show(), w.focus());
+    const wasOpen = w.isVisible();
+    // Odak HUD'a geçmeden önce kullanıcının penceresini daemon'a hatırlat (en fazla 600ms bekle)
+    if (!wasOpen) {
+      await Promise.race([
+        fetch("http://127.0.0.1:4096/window/remember", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" }).catch(() => {}),
+        new Promise((r) => setTimeout(r, 600)),
+      ]);
+    }
+    const show = () => {
+      if (!wasOpen) this.o.onShow?.();
+      w.show();
+      w.setAlwaysOnTop(true, "screen-saver");
+      w.focus();
+    };
     if (w.webContents.isLoading()) w.webContents.once("did-finish-load", show);
     else show();
   }
 
-  hide() {
-    if (this.win && !this.win.isDestroyed()) this.win.hide();
+  /** @param {{ restore?: boolean }} [opts] restore=false → Workspace'e Geç (ana pencereyi çağıran kendisi açar) */
+  hide(opts = {}) {
+    if (!this.isOpen()) return;
+    this.win.hide();
+    if (opts.restore !== false) this.o.onHide?.();
   }
 
   /** Kısayolu (yeniden) kaydet. Alt+Space KRunner'ındır → varsayılan Super+Space. */

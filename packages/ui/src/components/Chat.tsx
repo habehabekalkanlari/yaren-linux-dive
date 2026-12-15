@@ -4,6 +4,7 @@ import { useStore } from "../store";
 import type { Message } from "../types";
 import { Composer } from "./Composer";
 import { Markdown } from "./Markdown";
+import { openModelSettings } from "./ModelSelect";
 import { PermissionCard } from "./PermissionCard";
 
 const STEP_MARK: Record<string, string> = {
@@ -54,20 +55,20 @@ export function NoModel({ tried }: { tried: string[] }) {
   return (
     <div className="card p-4 flex flex-col gap-2 max-w-xl">
       <div className="font-medium">Model yok</div>
-      <p className="text-muted text-[12px]">
-        Yerel model bulunamadı. Cevap üretilmedi. Ollama (127.0.0.1:11434), LM Studio (:1234) veya llama-server (:8080) başlat.
-      </p>
+      <p className="text-muted text-[12px]">Seçili sağlayıcıya bağlanılamadı. Cevap üretilmedi; başka sağlayıcıya geçilmedi.</p>
       {tried.length > 0 && (
-        <ul className="mono text-muted">
+        <ul className="mono text-text break-all">
           {tried.map((t) => (
-            <li key={t}>· {t}</li>
+            <li key={t}>{t}</li>
           ))}
         </ul>
       )}
-      <pre className="mono bg-term border border-line rounded-md p-2 text-muted">ollama serve &amp;&amp; ollama pull qwen3:4b</pre>
-      <div>
+      <div className="flex gap-2">
         <button className="btn" onClick={() => actions.refreshModels()}>
           Tekrar dene
+        </button>
+        <button className="btn" onClick={openModelSettings}>
+          Ayarlar &gt; Model
         </button>
       </div>
     </div>

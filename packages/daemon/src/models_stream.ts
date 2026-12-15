@@ -1,5 +1,5 @@
-import { localFetch, type Provider } from "./config";
-import type { ChatMsg, StreamEvent } from "./models";
+import type { ActiveProvider } from "./providers";
+import { httpError, type ChatMsg, type StreamEvent } from "./models";
 
 async function* lines(body: ReadableStream<Uint8Array>, signal: AbortSignal): AsyncGenerator<string> {
   const reader = body.getReader();
@@ -28,14 +28,14 @@ async function* lines(body: ReadableStream<Uint8Array>, signal: AbortSignal): As
 
 /** Akışlı sohbet. signal iptal edilirse sağlayıcı bağlantısı kapanır (Durdur). */
 export async function* streamChat(
-  provider: Provider,
+  provider: ActiveProvider,
   model: string,
   messages: ChatMsg[],
   signal: AbortSignal,
 ): AsyncGenerator<StreamEvent> {
-  const headers = { "content-type": "application/json" };
+  const headers = { "content-type": "application/json", ...provider.headers() };
   if (provider.kind === "ollama") {
-    const r = await localFetch(`${provider.base}/api/chat`, {
+    const r = await provider.fetch(`${provider.base}/api/chat`, {
       method: "POST",
       signal,
       headers,
@@ -46,7 +46,7 @@ export async function* streamChat(
         messages: messages.map((m) => ({ role: m.role, content: m.content, ...(m.images?.length ? { images: m.images } : {}) })),
       }),
     });
-    if (!r.ok || !r.body) throw new Error(`Ollama HTTP ${r.status}: ${(await r.text()).slice(0, 200)}`);
+    if (!r.ok || !r.body) throw new Error(`${provider.label}: ${await httpError(r)}`);
     for await (const line of lines(r.body, signal)) {
       const j = JSON.parse(line);
       if (j.error) throw new Error(`Ollama: ${j.error}`);
@@ -60,8 +60,8 @@ export async function* streamChat(
     yield { type: "done", reason: signal.aborted ? "aborted" : "eof" };
     return;
   }
-  // OpenAI uyumlu (LM Studio, llama-server)
-  const r = await localFetch(`${provider.base}/v1/chat/completions`, {
+  // OpenAI uyumlu (LM Studio, llama-server, Özel). base /v1 dahil.
+  const r = await provider.fetch(`${provider.base}/chat/completions`, {
     method: "POST",
     signal,
     headers,
@@ -82,12 +82,13 @@ export async function* streamChat(
       ),
     }),
   });
-  if (!r.ok || !r.body) throw new Error(`${provider.label} HTTP ${r.status}: ${(await r.text()).slice(0, 200)}`);
+  if (!r.ok || !r.body) throw new Error(`${provider.label}: ${await httpError(r)}`);
   for await (const line of lines(r.body, signal)) {
     if (!line.startsWith("data:")) continue;
     const data = line.slice(5).trim();
     if (data === "[DONE]") break;
     const j = JSON.parse(data);
+    if (j.error) throw new Error(`${provider.label}: ${typeof j.error === "string" ? j.error : (j.error.message ?? JSON.stringify(j.error))}`);
     const delta = j.choices?.[0]?.delta?.content;
     if (delta) yield { type: "token", text: delta };
     if (j.usage) yield { type: "usage", prompt: j.usage.prompt_tokens ?? 0, completion: j.usage.completion_tokens ?? 0 };

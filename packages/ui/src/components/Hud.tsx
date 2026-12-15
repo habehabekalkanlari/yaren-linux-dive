@@ -5,6 +5,7 @@ import { ContextBar } from "./TopBar";
 import { IconPanel, IconScreen, IconSend, IconShield, IconStop } from "./Icons";
 import { PermissionCard } from "./PermissionCard";
 import { MODE_LABEL } from "../types";
+import { escAction, isRunning, lastTask, runLabel, windowText } from "../hudLogic";
 
 /**
  * Dive HUD — yarı saydam yüzen kapsül.
@@ -26,8 +27,8 @@ export function Hud({ onWorkspace }: { onWorkspace: () => void }) {
   const input = useRef<HTMLInputElement>(null);
 
   // Görev bu HUD'dan ya da Workspace'ten başlatılmış olabilir → daemon'un oturum durumu da sayılır
-  const running = streaming || session?.status === "running" || session?.status === "waiting";
-  const lastTask = [...messages].reverse().find((m) => m.role === "user")?.content ?? null;
+  const running = isRunning(streaming, session);
+  const lastTaskText = lastTask(messages);
   const last3 = steps.slice(-3);
   const lastLine = draft.split("\n").filter(Boolean).at(-1);
 
@@ -48,7 +49,8 @@ export function Hud({ onWorkspace }: { onWorkspace: () => void }) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
-      if (running) actions.stop();
+      e.preventDefault();
+      if (escAction(running) === "stop") actions.stop();
       else window.yaren?.hideHud();
     };
     window.addEventListener("keydown", onKey);
@@ -67,7 +69,7 @@ export function Hud({ onWorkspace }: { onWorkspace: () => void }) {
         <div className="flex items-center gap-2 px-4 h-9 shrink-0 border-b border-line text-[12px]">
           <span className="label">Pencere</span>
           <span className={`truncate flex-1 ${win?.ok ? "text-text" : "text-muted"}`}>
-            {win ? (win.ok ? `${win.title} · ${win.app}` : win.error) : "okunuyor…"}
+            {windowText(win)}
           </span>
           <span className="text-muted flex items-center gap-1" title="İzin modu">
             <IconShield size={13} /> {MODE_LABEL[mode]}
@@ -102,20 +104,20 @@ export function Hud({ onWorkspace }: { onWorkspace: () => void }) {
 
         <div className="flex items-center gap-2 px-4 h-7 shrink-0 border-t border-line text-[12px]">
           <span className="label shrink-0">Son görev</span>
-          <span className={`truncate flex-1 ${lastTask ? "text-text" : "text-muted"}`} title={lastTask ?? undefined}>
-            {lastTask ?? "Henüz görev yok"}
+          <span className={`truncate flex-1 ${lastTaskText ? "text-text" : "text-muted"}`} title={lastTaskText ?? undefined}>
+            {lastTaskText ?? "Henüz görev yok"}
           </span>
           {running && (
             <span className="shrink-0 text-muted flex items-center gap-1">
               <span className="inline-block size-1.5 rounded-full bg-muted animate-pulse" />
-              {session?.status === "waiting" ? "Seni bekliyor" : "Çalışıyor"}
+              {runLabel(session)}
             </span>
           )}
         </div>
 
         <div className="flex-1 min-h-0 overflow-y-auto px-4 pt-1 pb-3 flex flex-col gap-1.5">
           {pending[0] && <PermissionCard card={pending[0]} compact />}
-          {noModel && !running && <div className="text-text text-[12px]">Model yok — yerel model bulunamadı, cevap üretilmedi.</div>}
+          {noModel && !running && <div className="text-text text-[12px] truncate" title={noModel.tried.join("\n")}>Model yok — {noModel.tried[0] ?? "seçili sağlayıcıya bağlanılamadı"}. Cevap üretilmedi.</div>}
           {last3.length === 0 && !streaming && <div className="text-muted text-[12px]">Henüz adım yok.</div>}
           {last3.map((s) => (
             <div key={s.id} className="text-muted text-[12px] truncate" title={s.text}>

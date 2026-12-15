@@ -4,12 +4,16 @@ import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
 import { api, WS_BASE } from "../api";
 import { useStore } from "../store";
+import { PastePreview, preparePaste } from "./PastePreview";
 
-/** Zsh terminali (kullanıcının). Arka plan #171717 — karttan koyu. */
+/** Zsh terminali (kullanıcının). Arka plan #171717. Ctrl+C → SIGINT, Ctrl+L → temizle, yapıştırma → önce önizleme. */
 export default function TerminalPane() {
   const host = useRef<HTMLDivElement>(null);
   const cwd = useStore((s) => s.sessions.find((x) => x.id === s.activeId)?.worktree ?? null);
   const [status, setStatus] = useState("bağlanıyor…");
+  const [paste, setPaste] = useState<string | null>(null);
+  const sendRef = useRef<(d: string) => void>(() => {});
+  const termRef = useRef<Terminal | null>(null);
 
   useEffect(() => {
     if (!host.current) return;
@@ -29,6 +33,7 @@ export default function TerminalPane() {
         brightWhite: "#ebebeb",
       },
     });
+    termRef.current = term;
     const fit = new FitAddon();
     term.loadAddon(fit);
     term.open(host.current);
@@ -36,8 +41,38 @@ export default function TerminalPane() {
     let ws: WebSocket | null = null;
     let id: string | null = null;
     let disposed = false;
+    const send = (d: string) => {
+      if (ws?.readyState === 1) ws.send(d);
+    };
+    sendRef.current = send;
+    const sendSize = () => send("\u0000" + JSON.stringify({ type: "resize", cols: term.cols, rows: term.rows }));
 
-    const sendSize = () => ws?.readyState === 1 && ws.send("\u0000" + JSON.stringify({ type: "resize", cols: term.cols, rows: term.rows }));
+    term.attachCustomKeyEventHandler((ev) => {
+      if (ev.type !== "keydown") return true;
+      const plain = ev.ctrlKey && !ev.shiftKey && !ev.altKey && !ev.metaKey;
+      // Ctrl+C → her zaman SIGINT (\x03). Kopyalamak için Ctrl+Shift+C.
+      if (plain && ev.key.toLowerCase() === "c") {
+        send("\x03");
+        return false;
+      }
+      // Ctrl+L → kabuk ekranı temizler + xterm geri kaydırma tamponu silinir
+      if (plain && ev.key.toLowerCase() === "l") {
+        term.clear();
+        send("\x0c");
+        return false;
+      }
+      return true;
+    });
+
+    // Yapıştırma: xterm'den ÖNCE yakalanır (capture), önizleme kartı açılır. Onaysız PTY'ye gitmez.
+    const onPaste = (e: ClipboardEvent) => {
+      const text = e.clipboardData?.getData("text/plain") ?? "";
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (text) setPaste(text);
+    };
+    const el = host.current;
+    el.addEventListener("paste", onPaste, true);
 
     (async () => {
       try {
@@ -49,7 +84,7 @@ export default function TerminalPane() {
         ws.onopen = () => (setStatus(r.cwd), sendSize());
         ws.onmessage = (e) => term.write(typeof e.data === "string" ? e.data : new Uint8Array(e.data));
         ws.onclose = () => setStatus("oturum kapandı");
-        term.onData((d) => ws?.readyState === 1 && ws.send(d));
+        term.onData(send);
       } catch (e) {
         setStatus(`terminal açılamadı: ${(e as Error).message}`);
       }
@@ -66,16 +101,29 @@ export default function TerminalPane() {
     return () => {
       disposed = true;
       ro.disconnect();
+      el.removeEventListener("paste", onPaste, true);
       ws?.close();
       if (id) api(`/terminal/${id}`, { method: "DELETE" }).catch(() => {});
       term.dispose();
+      termRef.current = null;
     };
   }, [cwd]);
 
+  const confirmPaste = (mode: "insert" | "run") => {
+    if (paste === null) return;
+    sendRef.current(preparePaste(paste, !!termRef.current?.modes.bracketedPasteMode, mode));
+    setPaste(null);
+    termRef.current?.focus();
+  };
+
   return (
-    <div className="h-full flex flex-col bg-term">
-      <div className="h-7 px-3 flex items-center mono text-muted border-b border-line truncate">{status}</div>
+    <div className="h-full flex flex-col bg-term relative">
+      <div className="h-7 px-3 flex items-center gap-3 mono text-muted border-b border-line">
+        <span className="truncate flex-1">{status}</span>
+        <span className="text-[11px] shrink-0">Ctrl+C durdur · Ctrl+L temizle</span>
+      </div>
       <div ref={host} className="flex-1 min-h-0" />
+      {paste !== null && <PastePreview text={paste} onCancel={() => (setPaste(null), termRef.current?.focus())} onConfirm={confirmPaste} />}
     </div>
   );
 }

@@ -32,7 +32,9 @@ export function createTerminal(opts: { cwd?: string; cols?: number; rows?: numbe
   const id = crypto.randomUUID().slice(0, 12);
   const shell = Bun.which("zsh") ?? process.env.SHELL ?? "/bin/bash";
   const t = { id, cwd, buffer: [], bufSize: 0, listeners: new Set(), exited: false } as unknown as Term;
-  const proc = Bun.spawn([shell, "-l"], {
+  // Ctrl+C: istemciden gelen \x03 PTY'ye ham yazılır; çekirdek satır disiplini ön plandaki sürece SIGINT gönderir.
+  const args = process.env.YAREN_SHELL_ARGS ? process.env.YAREN_SHELL_ARGS.split(" ") : ["-l"];
+  const proc = Bun.spawn([shell, ...args], {
     cwd,
     env: cleanEnv({ TERM: "xterm-256color", COLORTERM: "truecolor", YAREN_TERMINAL: "1" }),
     terminal: {

@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { DATA_DIR, WORKTREE_ROOT } from "./config";
 import type { Db, MessageRow, SessionRow } from "./db";
@@ -9,8 +9,11 @@ export class Sessions {
   readonly running = new Map<string, AbortController>();
   constructor(private db: Db, private broadcast: (ev: string, data: unknown) => void) {}
 
+  /** Açık işler (Sohbetler/Sabitli/İşte/Projeler). Bitmiş görevler Geçmiş'te. */
   list() {
-    const rows = this.db.query<SessionRow, []>("SELECT * FROM sessions ORDER BY pinned DESC, updated_at DESC LIMIT 200").all();
+    const rows = this.db
+      .query<SessionRow, []>("SELECT * FROM sessions WHERE finished_at IS NULL ORDER BY pinned DESC, updated_at DESC LIMIT 200")
+      .all();
     const waiting = new Set(
       this.db
         .query<{ session_id: string }, []>("SELECT DISTINCT session_id FROM permissions WHERE decision = 'pending' AND session_id IS NOT NULL")
@@ -65,9 +68,49 @@ export class Sessions {
     return this.get(id);
   }
 
+  /** Geçmiş: bitmiş görevler, en yeni üstte. */
+  history(limit = 300) {
+    return this.db
+      .query<SessionRow & { msg_count: number; pending: number }, [number]>(
+        `SELECT s.*,
+           (SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id AND m.role IN ('user','assistant')) AS msg_count,
+           (SELECT COUNT(*) FROM proposals p WHERE p.session_id = s.id AND p.status = 'pending') AS pending
+         FROM sessions s WHERE s.finished_at IS NOT NULL ORDER BY s.finished_at DESC LIMIT ?`,
+      )
+      .all(limit)
+      .map((r) => ({ ...r, status: "idle" as const }));
+  }
+
+  /** Görevi bitir → Geçmiş'e taşınır. Son hâli (session.json + diff.patch) diske yazılır. */
+  async finish(id: string) {
+    this.running.get(id)?.abort();
+    this.db.run("UPDATE sessions SET finished_at = ?, unread = 0 WHERE id = ?", [Date.now(), id]);
+    await this.snapshot(id);
+    this.changed();
+  }
+
+  reopen(id: string) {
+    const r = this.db.run("UPDATE sessions SET finished_at = NULL WHERE id = ? AND finished_at IS NOT NULL", [id]);
+    if (r.changes) this.changed();
+  }
+
+  /**
+   * Sil: SADECE bu görevin oturumu (mesaj/not/öneri cascade) + kendi klasörü (session.json, diff.patch).
+   * Worktree deposu (repo/) ve diğer görevler korunur — ana repo ve başka görevler kirletilmez/silinmez.
+   */
   remove(id: string) {
+    const s = this.get(id);
     this.running.get(id)?.abort();
     this.db.run("DELETE FROM sessions WHERE id = ?", [id]);
+    if (s) {
+      const dir = this.dirOf(s);
+      for (const f of ["session.json", "diff.patch"]) {
+        const p = join(dir, f);
+        if (existsSync(p)) rmSync(p, { force: true });
+      }
+      // worktree olmayan oturumların klasörü yalnızca bu oturuma aittir
+      if (!s.task && existsSync(dir)) rmSync(dir, { recursive: true, force: true });
+    }
     this.changed();
   }
 
@@ -118,6 +161,7 @@ export class Sessions {
     const s = this.get(id);
     if (!s) return;
     const msgs = this.messages(id, 50).filter((m) => m.role !== "step");
+    // Silinmiş worktree: son kaydedilen diff.patch korunur (üzerine boş yazılmaz)
     await snapshotSession(this.dirOf(s), s.worktree && existsSync(s.worktree) ? s.worktree : null, {
       session: s,
       notes: this.notes(id),

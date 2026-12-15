@@ -1,6 +1,6 @@
 import { actions } from "../actions";
 import type { Session, SessionStatus } from "../types";
-import { IconBranch, IconChat, IconPin, IconTrash } from "./Icons";
+import { IconBranch, IconChat, IconCheck, IconPin, IconTrash } from "./Icons";
 
 const STATUS: Record<SessionStatus, string> = { running: "Çalışıyor", new: "Yeni cevap", waiting: "Seni bekliyor", idle: "" };
 
@@ -27,6 +27,13 @@ export function SessionRow({ s, active }: { s: Session; active: boolean }) {
       <StatusTag s={s.status} />
       <button
         className="hidden group-hover:inline-flex text-muted hover:text-text"
+        title="Bitir → Geçmiş'e taşı"
+        onClick={(e) => (e.stopPropagation(), actions.finish(s.id))}
+      >
+        <IconCheck size={13} />
+      </button>
+      <button
+        className="hidden group-hover:inline-flex text-muted hover:text-text"
         title={s.pinned ? "Sabitlemeyi kaldır" : "Sabitle"}
         onClick={(e) => (e.stopPropagation(), actions.patch(s.id, { pinned: !s.pinned }))}
       >
@@ -37,7 +44,7 @@ export function SessionRow({ s, active }: { s: Session; active: boolean }) {
         title="Sil"
         onClick={(e) => {
           e.stopPropagation();
-          if (confirm(`"${s.title}" silinsin mi? (worktree diskte kalır)`)) actions.remove(s.id);
+          if (confirm(`"${s.title}" silinsin mi?\nSadece bu görevin oturumu ve diff'i silinir; worktree deposu diskte kalır.`)) actions.remove(s.id);
         }}
       >
         <IconTrash size={13} />

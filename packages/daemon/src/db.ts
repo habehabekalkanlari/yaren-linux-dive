@@ -14,6 +14,21 @@ export type SessionRow = {
   model: string | null;
   created_at: number;
   updated_at: number;
+  finished_at: number | null;
+};
+
+export type ProposalRow = {
+  id: string;
+  session_id: string;
+  run_id: string | null;
+  path: string;
+  old_hash: string | null;
+  new_content: string;
+  diff: string;
+  status: "pending" | "accepted" | "rejected" | "discarded" | "held";
+  model: string | null;
+  created_at: number;
+  decided_at: number | null;
 };
 
 export type MessageRow = {
@@ -88,7 +103,45 @@ export function openDb(path = DB_PATH) {
       key TEXT PRIMARY KEY,
       value TEXT NOT NULL
     );
+    -- Ajanın önerdiği dosya değişiklikleri: Kabul Et / Reddet olmadan dosyaya yazılmaz
+    CREATE TABLE IF NOT EXISTS proposals (
+      id TEXT PRIMARY KEY,
+      session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+      run_id TEXT,                 -- çoklu çalıştırma sonucu ise
+      path TEXT NOT NULL,          -- worktree'ye göre göreli
+      old_hash TEXT,               -- öneri anındaki dosya içeriği (null = yeni dosya)
+      new_content TEXT NOT NULL,
+      diff TEXT NOT NULL,
+      status TEXT NOT NULL,        -- pending | accepted | rejected | discarded | held
+      model TEXT,
+      created_at INTEGER NOT NULL,
+      decided_at INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS proposals_session ON proposals(session_id, status);
+    CREATE TABLE IF NOT EXISTS schedules (
+      id TEXT PRIMARY KEY,
+      text TEXT NOT NULL,
+      time TEXT NOT NULL,          -- HH:MM yerel saat, her gün
+      enabled INTEGER NOT NULL DEFAULT 1,
+      last_run_date TEXT,          -- YYYY-MM-DD
+      session_id TEXT,
+      created_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS multiruns (
+      id TEXT PRIMARY KEY,
+      session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+      text TEXT NOT NULL,
+      runs TEXT NOT NULL,          -- JSON: [{key, provider, model, label, status, answer, error}]
+      status TEXT NOT NULL,        -- running | done | chosen | stopped
+      chosen TEXT,
+      created_at INTEGER NOT NULL
+    );
   `);
+  // Göç: bitmiş görev zamanı (Geçmiş)
+  const cols = db.query<{ name: string }, []>("PRAGMA table_info(sessions)").all().map((c) => c.name);
+  if (!cols.includes("finished_at")) db.exec("ALTER TABLE sessions ADD COLUMN finished_at INTEGER");
+  // Daemon kapanırken yarım kalan çoklu çalıştırmalar
+  db.run("UPDATE multiruns SET status = 'stopped' WHERE status = 'running'");
   // Daemon çöktüyse askıda kalan izinler kapanır: reddedilmiş sayılır (asla çalışmaz).
   db.run("UPDATE permissions SET decision = 'timeout', decided_at = ? WHERE decision = 'pending'", [Date.now()]);
   return db;

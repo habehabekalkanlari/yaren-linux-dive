@@ -13,6 +13,17 @@
 - Sırlar / token asla log'a, git'e, chat'e yazılmaz. Audit ve dışa yazılan her metin `redact()` ten geçer.
 - Canlı fare/tıklama/yazma varsayılan KAPALI (dry-run). Canlı mod daemon her açıldığında kapalı başlar.
 - click / type / exec / file_write / mcp → izin kartı + audit.log. Reddedilen işlem asla çalışmaz.
+- file_write ASLA doğrudan yazmaz: öneri (proposals tablosu) + diff → Git Diff'te [Kabul Et]/[Reddet].
+  Kabul Et → izin kartı (Security) → dosyaya yazılır + audit. Reddet → dosya değişmez + audit "reddedildi".
+  Dosya öneriden sonra değiştiyse yazılmaz (sessiz ezme yok). `.git` içine ve worktree dışına yazılamaz.
+- Çoklu çalıştırma: iki model yan yana, öneriler "held"; [Bunu Kullan] seçileninki Kabul/Reddet'e açılır,
+  seçilmeyen "discarded" olur ve ASLA yazılmaz. exec/click/type/mcp çoklu çalıştırmada çalıştırılmaz.
+- Zamanlanmış görev: her gün HH:MM, günde en fazla bir kez, saat gelmeden ve kaçan saat sonradan çalışmaz,
+  dry-run başlar, canlı modu AÇAMAZ, her eylem izin kartı bekler.
+- Sesli komut: kayıt tarayıcıda (mikrofon izni kullanıcı düğmeye basınca), çeviri daemon'da YEREL whisper.cpp.
+  whisper yoksa / mikrofon kapalıysa açıkça söylenir; metin UYDURULMAZ.
+- Veri dizini (~/.local/share/yaren-linux-dive: .env, dive.db, audit.log) ajan yazmalarına ve okumalarına kapalıdır.
+- Terminal: Ctrl+C = \x03 (SIGINT), Ctrl+L = \x0c + term.clear(); yapıştırma xterm'e gitmeden önce önizlenir.
 - Varsayılan DENY: ~/.config, ~/.ssh, ~/.gnupg, .env* — hiçbir izin modu bunu açamaz.
 - Model yoksa cevap UYDURMA. UI "Model yok" der.
 - Aktif pencere okunamazsa "Pencere okunamadı" de; tahmin etme.

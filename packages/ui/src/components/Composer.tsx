@@ -2,7 +2,9 @@ import { useEffect, useRef, useState } from "react";
 import { actions } from "../actions";
 import { api } from "../api";
 import { useStore } from "../store";
-import { IconPlus, IconScreen, IconSend, IconStop } from "./Icons";
+import { IconPlus, IconScreen, IconSend, IconSplit, IconStop } from "./Icons";
+import { VoiceButton } from "./VoiceButton";
+import { MultiRunDialog } from "./MultiRun";
 import { ModelSelect } from "./ModelSelect";
 import { ShieldMenu } from "./ShieldMenu";
 import { PlusMenu, SuggestList, suggestFor, type ComposerMeta, type Suggest } from "./Suggest";
@@ -16,6 +18,7 @@ export function Composer() {
   const [plusOpen, setPlusOpen] = useState(false);
   const [meta, setMeta] = useState<ComposerMeta>({ commands: [], skills: [] });
   const [sel, setSel] = useState(0);
+  const [multi, setMulti] = useState(false);
   const ref = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
@@ -76,6 +79,7 @@ export function Composer() {
 
   return (
     <div className="px-4 pb-4 pt-2">
+      {multi && <MultiRunDialog initialText={text} onClose={() => setMulti(false)} onStarted={() => (setText(""), setMulti(false))} />}
       <div className="card relative">
         <SuggestList items={suggestions} sel={sel} onPick={applySuggest} />
         {capture && (
@@ -106,6 +110,16 @@ export function Composer() {
             {plusOpen && <PlusMenu onCapture={() => (setCapture(true), setPlusOpen(false))} onAppend={append} onClose={() => setPlusOpen(false)} />}
           </div>
           <ShieldMenu />
+          <VoiceButton
+            onText={(t) => {
+              setText(t);
+              setCursor(t.length);
+              ref.current?.focus();
+            }}
+          />
+          <button className="btn-ghost h-8" title="Çoklu çalıştırma: aynı görev iki modele" onClick={() => setMulti(true)} disabled={streaming}>
+            <IconSplit size={15} />
+          </button>
           <div className="flex-1" />
           <ModelSelect />
           {streaming ? (

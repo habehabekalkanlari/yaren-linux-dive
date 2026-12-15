@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DAEMON, ensureDaemon, hardenContents, lockNetwork } from "./daemon-boot.mjs";
 import { QuakeHud } from "./quake-mode.mjs";
+import { onHudHide, onHudShow } from "./hud-policy.mjs";
 import { createTray } from "./tray.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -76,16 +77,15 @@ function showWorkspace() {
 // Workspace'i onun üstüne fırlatmayız (tray → Göster / Workspace'e Geç ile açılır).
 let mainHiddenByHud = false;
 function hideMainForHud() {
-  mainHiddenByHud = false;
-  if (main && !main.isDestroyed() && main.isVisible()) {
-    mainHiddenByHud = main.isFocused() && !main.isMinimized();
-    main.hide();
-  }
+  const alive = main && !main.isDestroyed();
+  const d = onHudShow(alive ? { visible: main.isVisible(), focused: main.isFocused(), minimized: main.isMinimized() } : null);
+  mainHiddenByHud = d.restoreLater;
+  if (d.hideMain) main.hide();
 }
 function restoreMainAfterHud() {
-  if (!mainHiddenByHud) return;
+  const d = onHudHide(mainHiddenByHud, "toggle");
   mainHiddenByHud = false;
-  if (main && !main.isDestroyed()) {
+  if (d.showMain && main && !main.isDestroyed()) {
     main.show();
     main.focus();
   }

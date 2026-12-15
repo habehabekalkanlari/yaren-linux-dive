@@ -5,6 +5,8 @@ import { activeWindow, captureScreen, type Capture } from "./desktop";
 import { estimateTokens, NoModelError, resolveModel, streamChat, type ChatMsg } from "./models";
 import type { Security } from "./security";
 import type { Db } from "./db";
+import type { Proposals } from "./proposals";
+import type { ActiveProvider } from "./providers";
 import type { Sessions } from "./sessions";
 
 export type Emit = (event: string, data: unknown) => void;
@@ -30,6 +32,7 @@ function systemPrompt(o: { goal: string; live: boolean; window: string; cap: Cap
     '{"action":"exec","command":"git status"}',
     '{"action":"file_write","path":"src/a.ts","content":"..."}',
     "Her eylem kullanıcının izin kartından geçer; ~/.config, ~/.ssh, ~/.gnupg ve .env dosyaları yasaktır.",
+    "file_write dosyaya hemen yazmaz: kullanıcıya diff olarak gösterilir, o Kabul Et derse yazılır. Dosyanın TAM yeni içeriğini ver.",
     ...o.skills.map((s) => `\n# Beceri\n${s}`),
   ].join("\n");
 }
@@ -56,8 +59,8 @@ function mapToScreen(a: Action, cap: Capture | null): Action {
   return { ...a, x: Math.round(a.x * fx), y: Math.round(a.y * fy) };
 }
 
-type Deps = { sessions: Sessions; sec: Security; broadcast: Emit; db: Db };
-type Req = { session: string; text: string; capture?: boolean };
+export type Deps = { sessions: Sessions; sec: Security; broadcast: Emit; db: Db; proposals: Proposals };
+type Req = { session: string; text: string; capture?: boolean; origin?: "voice" | "schedule" | "multi" };
 
 export async function runChat(deps: Deps, req: Req, emit: Emit, signal: AbortSignal) {
   const { sessions, sec, broadcast } = deps;
@@ -100,8 +103,11 @@ export async function runChat(deps: Deps, req: Req, emit: Emit, signal: AbortSig
   }
   if (!parsed.text && !wantCapture) return emit("done", { reason: "empty" });
 
-  sessions.addMessage(s.id, "user", req.text, { notes: parsed.notes, files: parsed.files.map((f) => ({ path: f.path, error: f.error })) });
+  sessions.addMessage(s.id, "user", req.text, { notes: parsed.notes, files: parsed.files.map((f) => ({ path: f.path, error: f.error })), origin: req.origin });
   sessions.touch(s.id);
+  sessions.reopen(s.id); // yeni mesaj → görev tekrar açık (Geçmiş'ten çıkar)
+  if (req.origin === "voice") step("Sesli komut metne çevrildi", "info");
+  if (req.origin === "schedule") step(`Zamanlanmış görev başladı (dry-run; ${sec.liveMode ? "canlı mod açık ama her eylem izin kartı bekler" : "fare/klavye oynamaz"})`, "info");
   for (const f of parsed.files) step(f.content !== null ? `@${f.path} eklendi` : `@${f.path} eklenmedi: ${f.error}`, f.content !== null ? "file" : "deny");
   for (const sk of parsed.skills) step(sk.content ? `$${sk.name} becerisi yüklendi` : `$${sk.name} becerisi bulunamadı`, "skill");
 
@@ -213,8 +219,10 @@ async function converse(o: {
       if (signal.aborted) break;
       const a = mapToScreen(raw, cap);
       if ("target" in a && a.target) step(`Hedef bulundu: ${a.target}${"x" in a && a.x !== undefined ? ` (${a.x}, ${a.y})` : ""}`, "target");
-      const r = await runAction(a, { sec, session: s.id, model: modelName, cwd: s.worktree, signal, step });
-      if (r.status === "executed") {
+      const r = await runAction(a, { sec, session: s.id, model: modelName, cwd: s.worktree, signal, step, proposals: deps.proposals });
+      if (r.status === "proposed") {
+        // Öneri kullanıcı kararını bekler; döngü burada durur, model kendi kendine "yazıldı" sanmaz.
+      } else if (r.status === "executed") {
         executed = true;
         step(`${a.action} gönderildi${r.output ? `: ${r.output.split("\n")[0].slice(0, 120)}` : ""}`, "action");
       } else if (r.status === "error") step(`${a.action} hata: ${r.message}`, "error");
@@ -229,4 +237,48 @@ async function converse(o: {
     );
   }
   emit("done", { reason: signal.aborted ? "aborted" : "stop" }); // snapshot server'daki finally'de
+}
+
+/**
+ * Çoklu çalıştırma için tek tur: verilen sağlayıcı+model ile cevap üretir.
+ * - file_write → "held" öneri (run_id ile); sonuç seçilmezse ASLA yazılmaz.
+ * - exec / click / type / mcp → çalıştırılmaz, sadece listelenir. Yan etki yok.
+ */
+export async function runOnce(
+  deps: Deps,
+  o: { session: NonNullable<ReturnType<Sessions["get"]>>; text: string; provider: ActiveProvider; model: string; runId: string; signal: AbortSignal; onToken?: (t: string) => void },
+) {
+  const sys = systemPrompt({ goal: o.session.goal, live: false, window: "(çoklu çalıştırma: pencere bağlamı yok)", cap: null, cwd: o.session.worktree, skills: [] });
+  const messages: ChatMsg[] = [
+    { role: "system", content: sys + "\nBu bir karşılaştırma çalıştırması: sadece cevabını ve gerekirse file_write eylemlerini ver." },
+    { role: "user", content: o.text },
+  ];
+  let answer = "";
+  for await (const ev of streamChat(o.provider, o.model, messages, o.signal)) {
+    if (ev.type === "token") {
+      answer += ev.text;
+      o.onToken?.(ev.text);
+    }
+  }
+  const { actions, invalid } = extractActions(answer);
+  const proposals: { id: string; path: string }[] = [];
+  const skipped: string[] = [];
+  for (const a of actions) {
+    if (a.action !== "file_write") {
+      skipped.push(a.action);
+      continue;
+    }
+    const r = await runAction(a, {
+      sec: deps.sec,
+      session: o.session.id,
+      model: `${o.provider.id}/${o.model}`,
+      cwd: o.session.worktree,
+      proposals: deps.proposals,
+      runId: o.runId,
+      allowExec: false,
+    });
+    if (r.status === "proposed" && r.proposal) proposals.push({ id: r.proposal, path: a.path });
+    else skipped.push(`file_write ${a.path}: ${r.message}`);
+  }
+  return { answer, proposals, skipped, invalid };
 }

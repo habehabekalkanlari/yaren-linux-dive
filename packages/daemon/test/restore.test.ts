@@ -12,7 +12,8 @@ const providers: [number, number, number] = [14151, 14152, 14153];
 describe("Kabul: yeniden başlatınca oturum + diff geri gelir", () => {
   let repo: string;
   let data: string;
-  const env = () => ({ ...ydo.env, YAREN_DATA_DIR: data, YAREN_WORKTREE_ROOT: join(data, "worktrees") });
+  let wtRoot: string;
+  const env = () => ({ ...ydo.env, YAREN_DATA_DIR: data, YAREN_WORKTREE_ROOT: wtRoot });
 
   beforeAll(() => {
     repo = mkdtempSync(join(tmpdir(), "yaren-repo-"));
@@ -27,8 +28,9 @@ describe("Kabul: yeniden başlatınca oturum + diff geri gelir", () => {
   test("oturum, mesajlar, not, worktree ve diff.patch kalıcı; ana repo temiz", async () => {
     const d1 = await startDaemon({ port, providerPorts: providers, env: ydo.env });
     data = d1.data;
+    wtRoot = d1.worktreeRoot;
     const { session } = await (await post(d1.base, "/sessions", { project: repo, task: "Başlık Düzelt" })).json();
-    expect(session.worktree).toBe(join(data, "worktrees", "baslik-duzelt", "repo"));
+    expect(session.worktree).toBe(join(wtRoot, "baslik-duzelt", "repo"));
     writeFileSync(join(session.worktree, "a.txt"), "bir\niki\n"); // ajan worktree'de çalışır
     await readSse(await post(d1.base, "/chat/stream", { session: session.id, text: "/hedef a.txt'ye iki ekle" }));
     await readSse(await post(d1.base, "/chat/stream", { session: session.id, text: "devam #önemli" })); // model yok
@@ -47,7 +49,7 @@ describe("Kabul: yeniden başlatınca oturum + diff geri gelir", () => {
       const st = await (await fetch(`${d2.base}/git/status?session=${session.id}`)).json();
       expect(st.ok).toBe(true);
       expect(st.diff).toContain("+iki");
-      const dir = join(data, "worktrees", "baslik-duzelt");
+      const dir = join(wtRoot, "baslik-duzelt");
       expect(existsSync(join(dir, "session.json"))).toBe(true);
       expect(readFileSync(join(dir, "diff.patch"), "utf8")).toContain("+iki");
     } finally {

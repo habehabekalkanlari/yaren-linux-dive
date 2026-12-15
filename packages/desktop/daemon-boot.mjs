@@ -54,7 +54,11 @@ export function lockNetwork() {
     if (!ok) console.warn(`[desktop] engellendi: ${u.slice(0, 120)}`);
     cb({ cancel: !ok });
   });
-  ses.setPermissionRequestHandler((_wc, _perm, cb) => cb(false)); // kamera/mikrofon/bildirim kapalı
+  // Sadece mikrofon (sesli komut, kullanıcı mikrofon düğmesine basınca). Kamera/ekran/bildirim/konum kapalı.
+  // Ses kaydı daemon'a (127.0.0.1) gider, yerel whisper.cpp ile çevrilir; dışarı çıkmaz.
+  const audioOnly = (perm, details) => perm === "media" && (details?.mediaTypes ?? ["audio"]).every((t) => t === "audio");
+  ses.setPermissionRequestHandler((wc, perm, cb, details) => cb(wc.getURL().startsWith(`${DAEMON}/`) && audioOnly(perm, details)));
+  ses.setPermissionCheckHandler((_wc, perm, origin, details) => origin.startsWith(DAEMON) && audioOnly(perm, { mediaTypes: details?.mediaType ? [details.mediaType] : ["audio"] }));
 }
 
 export function hardenContents(wc) {

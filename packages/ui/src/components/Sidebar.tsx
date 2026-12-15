@@ -4,12 +4,14 @@ import { useStore } from "../store";
 import type { Session } from "../types";
 import { IconBranch, IconFolder, IconPlus } from "./Icons";
 import { SessionRow } from "./SessionRow";
+import { HistoryList } from "./HistoryList";
 
-type Tab = "sohbetler" | "sabitli" | "iste" | "projeler";
+type Tab = "sohbetler" | "sabitli" | "iste" | "gecmis" | "projeler";
 const TABS: { id: Tab; label: string }[] = [
   { id: "sohbetler", label: "Sohbetler" },
   { id: "sabitli", label: "Sabitli" },
   { id: "iste", label: "İşte" },
+  { id: "gecmis", label: "Geçmiş" },
   { id: "projeler", label: "Projeler" },
 ];
 
@@ -80,7 +82,7 @@ export function Sidebar() {
 
       <nav className="flex px-1 border-b border-line" role="tablist">
         {TABS.map((t) => (
-          <button key={t.id} role="tab" aria-selected={tab === t.id} className={`tab px-2 ${tab === t.id ? "tab-active" : ""}`} onClick={() => pick(t.id)}>
+          <button key={t.id} role="tab" aria-selected={tab === t.id} className={`tab px-1.5 text-[12px] ${tab === t.id ? "tab-active" : ""}`} onClick={() => pick(t.id)}>
             {t.label}
           </button>
         ))}
@@ -89,7 +91,9 @@ export function Sidebar() {
       {creating && <NewTask onDone={() => setCreating(false)} />}
 
       <div className="flex-1 overflow-y-auto p-1.5 flex flex-col gap-0.5">
-        {tab === "projeler" ? (
+        {tab === "gecmis" ? (
+          <HistoryList />
+        ) : tab === "projeler" ? (
           tree.length === 0 ? (
             <Empty text="Proje yok. Üstteki dal ikonuyla bir worktree görevi oluştur." />
           ) : (

@@ -25,6 +25,9 @@ export type State = {
   error: string | null;
   hotkey: string;
   drawer: "diff" | "terminal" | "mcp" | null;
+  history: Session[]; // bitmiş görevler (Geçmiş)
+  proposalTick: number; // öneri değişince Git Diff yenilenir
+  multiTick: number; // çoklu çalıştırma güncellemesi
 };
 
 let state: State = {
@@ -49,6 +52,9 @@ let state: State = {
   error: null,
   hotkey: "Super+Space",
   drawer: (localStorage.getItem("yaren.drawer") as State["drawer"]) ?? "diff",
+  history: [],
+  proposalTick: 0,
+  multiTick: 0,
 };
 
 const listeners = new Set<() => void>();

@@ -12,7 +12,10 @@ export type Session = {
   model: string | null;
   created_at: number;
   updated_at: number;
+  finished_at?: number | null;
   status?: SessionStatus;
+  msg_count?: number;
+  pending?: number;
 };
 
 export type Message = {

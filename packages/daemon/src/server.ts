@@ -17,8 +17,12 @@ import { describeError, listModels } from "./models";
 import { testConnection } from "./model_test";
 import { activeProvider, getModelConfig, mergeConfig, publicConfig, saveModelConfig } from "./providers";
 import { registerSecret } from "./redact";
-import { MODE_LABEL, MODES, Security, type Mode } from "./security";
+import { decisionText, isAllowed, MODE_LABEL, MODES, Security, type Mode } from "./security";
 import { Sessions } from "./sessions";
+import { Proposals } from "./proposals";
+import { MultiRuns } from "./multirun";
+import { Scheduler } from "./scheduler";
+import { stripWakeWord, transcribe, voiceStatus } from "./voice";
 import { attach, createTerminal, getTerminal, killAllTerminals, killTerminal, resizeTerminal, writeTerminal } from "./terminal";
 
 const VERSION = "0.1.0";
@@ -31,6 +35,42 @@ const broadcast = (ev: string, data: unknown) => {
 };
 const sec = new Security(db, broadcast);
 const sessions = new Sessions(db, broadcast);
+const proposals = new Proposals(db, broadcast);
+const deps = { sessions, sec, broadcast, db, proposals };
+const multiruns = new MultiRuns(deps);
+
+/**
+ * Arka planda sohbet başlat (zamanlanmış görev, sesli komut). /chat/stream ile aynı yol:
+ * aynı izin kartları, aynı dry-run. Olaylar /events'e yayınlanır.
+ */
+async function runInBackground(sessionId: string, text: string, origin: "voice" | "schedule") {
+  if (sessions.running.has(sessionId)) throw new Error("Bu oturumda zaten çalışan bir istek var");
+  const ctrl = new AbortController();
+  sessions.running.set(sessionId, ctrl);
+  sessions.changed();
+  try {
+    await runChat(deps, { session: sessionId, text, origin }, (ev, data) => broadcast(`chat:${ev}`, { session: sessionId, ...(data as object) }), ctrl.signal);
+  } finally {
+    if (sessions.running.get(sessionId) === ctrl) sessions.running.delete(sessionId);
+    await sessions.snapshot(sessionId).catch(() => {});
+    sessions.changed();
+  }
+}
+
+const scheduler = new Scheduler(
+  db,
+  async (s) => {
+    // Her zamanlama kendi oturumunu kullanır; yoksa açılır. Canlı mod AÇILMAZ.
+    let sid = s.session_id && sessions.get(s.session_id) ? s.session_id : null;
+    if (!sid) {
+      sid = (await sessions.create({ title: `⏰ ${s.time} ${s.text}`.slice(0, 80) })).id;
+      db.run("UPDATE schedules SET session_id = ? WHERE id = ?", [sid, s.id]);
+    }
+    sessions.reopen(sid);
+    void runInBackground(sid, s.text, "schedule").catch((e) => console.error(`[zamanlama] ${(e as Error).message}`));
+  },
+  broadcast,
+);
 
 const json = (data: unknown, status = 200) =>
   new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
@@ -99,9 +139,13 @@ function guard(req: Request): Response | null {
   if (!ALLOWED_HOSTS.has(host)) return bad("Yerel olmayan host reddedildi", 403);
   const origin = req.headers.get("origin");
   if (origin && !ALLOWED_ORIGINS.has(origin)) return bad("Köken reddedildi", 403);
-  if (req.method !== "GET" && req.method !== "HEAD" && req.method !== "OPTIONS") {
+  // Gövdeli istekler JSON olmalı (basit cross-origin form POST'u engellenir).
+  // DELETE gövdesiz gelir; köken/host kontrolleri yukarıda yine uygulanır.
+  if (!["GET", "HEAD", "OPTIONS", "DELETE"].includes(req.method)) {
     const ct = req.headers.get("content-type") ?? "";
-    if (!ct.includes("application/json")) return bad("Content-Type application/json olmalı", 415);
+    // Tek istisna: ses kaydı ham ikili gelir.
+    const isVoice = new URL(req.url).pathname === "/voice/transcribe" && ct === "application/octet-stream";
+    if (!ct.includes("application/json") && !isVoice) return bad("Content-Type application/json olmalı", 415);
   }
   return null;
 }
@@ -174,6 +218,27 @@ on("GET", "/models", async () => {
   return json({ selected: sel, models, active, empty: !sel.up || models.length === 0, contextWarn: CONTEXT_WARN_TOKENS });
 });
 
+/**
+ * Çoklu çalıştırma için seçilebilir modeller: sadece YEREL sağlayıcılar yoklanır (kısa zaman aşımı).
+ * Özel sağlayıcı yoklanmaz (dışarı istek yok); kullanıcının kayıtlı model adı + elle yazabileceği alan.
+ */
+on("GET", "/models/all", async () => {
+  const cfg = getModelConfig(db);
+  const local = await Promise.all(
+    (["ollama", "lmstudio", "llama"] as const).map(async (id) => {
+      const p = activeProvider({ ...cfg, provider: id });
+      if ("error" in p) return { id, label: id, up: false, models: [] as string[], error: p.error };
+      try {
+        return { id, label: p.label, up: true, models: await listModels(p, 1200) };
+      } catch (e) {
+        return { id, label: p.label, up: false, models: [] as string[], error: describeError(e) };
+      }
+    }),
+  );
+  const custom = { id: "custom", label: cfg.custom.name || "Özel", up: !!cfg.custom.baseUrl, models: cfg.custom.model ? [cfg.custom.model] : [], remote: !!cfg.custom.baseUrl && !cfg.custom.baseUrl.includes("127.0.0.1") && !cfg.custom.baseUrl.includes("localhost"), error: cfg.custom.baseUrl ? undefined : "Ayarlar > Model'de tanımlı değil" };
+  return json({ providers: [...local, custom] });
+});
+
 /* ---- Ayarlar > Model ---- */
 on("GET", "/settings/model", () => json(publicConfig(db)));
 on("POST", "/settings/model", async (req) => {
@@ -212,7 +277,27 @@ on("GET", "/sessions/:id", (_r, _u, [id]) => {
   const s = sessions.get(id);
   if (!s) return bad("Oturum yok", 404);
   if (s.unread) sessions.update(id, { unread: 0 });
-  return json({ session: s, messages: sessions.messages(id), notes: sessions.notes(id), savedDiff: sessions.savedDiff(id), running: sessions.running.has(id) });
+  return json({
+    session: s,
+    messages: sessions.messages(id),
+    notes: sessions.notes(id),
+    savedDiff: sessions.savedDiff(id),
+    running: sessions.running.has(id),
+    pendingProposals: proposals.pendingCount(id),
+  });
+});
+/* ---- Geçmiş: bitmiş görevler ---- */
+on("GET", "/history", () => json({ sessions: sessions.history() }));
+on("POST", "/sessions/:id/finish", async (_r, _u, [id]) => {
+  if (!sessions.get(id)) return bad("Oturum yok", 404);
+  await sessions.finish(id);
+  audit({ model: null, action: "gorev", command: id, result: "bitti → Geçmiş", session: id });
+  return json({ ok: true });
+});
+on("POST", "/sessions/:id/reopen", (_r, _u, [id]) => {
+  if (!sessions.get(id)) return bad("Oturum yok", 404);
+  sessions.reopen(id);
+  return json({ ok: true });
 });
 on("PATCH", "/sessions/:id", async (req, _u, [id]) => {
   if (!sessions.get(id)) return bad("Oturum yok", 404);
@@ -220,7 +305,77 @@ on("PATCH", "/sessions/:id", async (req, _u, [id]) => {
   const pinned = b.pinned === undefined ? undefined : b.pinned ? 1 : 0;
   return json({ session: sessions.update(id, { title: b.title, goal: b.goal, pinned, model: b.model }) });
 });
-on("DELETE", "/sessions/:id", (_r, _u, [id]) => (sessions.remove(id), json({ ok: true })));
+on("DELETE", "/sessions/:id", (_r, _u, [id]) => {
+  if (!sessions.get(id)) return bad("Oturum yok", 404);
+  sessions.remove(id);
+  audit({ model: null, action: "gorev", command: id, result: "silindi (yalnızca bu oturum + diff'i)", session: id });
+  return json({ ok: true });
+});
+
+/* ---- Öneriler: Kabul Et / Reddet (Kabul/Reddet olmadan dosya yazılmaz) ---- */
+on("GET", "/sessions/:id/proposals", (_r, url, [id]) => json({ proposals: proposals.list(id, url.searchParams.get("all") === "1") }));
+on("POST", "/proposals/:id/reject", (_r, _u, [id]) => {
+  const r = proposals.reject(id);
+  return r.ok ? json(r) : bad(r.error, 409);
+});
+on("POST", "/proposals/:id/accept", async (req, _u, [id]) => {
+  const p = proposals.get(id);
+  if (!p || p.status !== "pending") return bad("Öneri yok ya da zaten karara bağlandı", 409);
+  const s = sessions.get(p.session_id);
+  if (!s?.worktree) return bad("Bu görevin worktree'si yok", 409);
+  // Canlı yazma izni = izin kartı (moda göre) + kullanıcının Kabul Et tıklaması
+  const decision = await sec.request({ action: "file_write", summary: `Dosyaya yaz: ${p.path}`, detail: p.diff, session: p.session_id, signal: req.signal });
+  if (!isAllowed(decision)) {
+    proposals.auditDenied(p, decision);
+    return json({ ok: false, error: `İzin kartı: ${decisionText(decision)} — dosya değişmedi` }, 403);
+  }
+  const r = proposals.apply(id, s.worktree, decision);
+  if (r.ok) await sessions.snapshot(p.session_id).catch(() => {});
+  return r.ok ? json(r) : json(r, 409);
+});
+
+/* ---- Çoklu çalıştırma ---- */
+on("POST", "/multirun", async (req) => {
+  const b = await body(req);
+  const r = multiruns.start(String(b.session ?? ""), String(b.text ?? ""), b.runs);
+  return r.ok ? json(r) : bad(r.error);
+});
+on("GET", "/multirun/:id", (_r, _u, [id]) => {
+  const m = multiruns.get(id);
+  if (!m) return bad("Yok", 404);
+  return json({ ...m, diffs: Object.fromEntries(m.runs.map((r) => [r.key, proposals.runDiffs(r.key)])) });
+});
+on("GET", "/sessions/:id/multiruns", (_r, _u, [id]) => json({ multiruns: multiruns.listFor(id) }));
+on("POST", "/multirun/:id/choose", async (req, _u, [id]) => {
+  const b = await body(req);
+  const r = multiruns.choose(id, String(b.key ?? ""));
+  return r.ok ? json(r) : bad(r.error, 409);
+});
+on("POST", "/multirun/:id/stop", (_r, _u, [id]) => json({ stopped: multiruns.stop(id) }));
+
+/* ---- Zamanlanmış görevler ---- */
+on("GET", "/schedules", () => json({ schedules: scheduler.list() }));
+on("POST", "/schedules", async (req) => {
+  const r = scheduler.create(await body(req));
+  return r.ok ? json(r) : bad(r.error);
+});
+on("PATCH", "/schedules/:id", async (req, _u, [id]) => {
+  const r = scheduler.update(id, await body(req));
+  return r.ok ? json(r) : bad(r.error);
+});
+on("DELETE", "/schedules/:id", (_r, _u, [id]) => (scheduler.remove(id), json({ ok: true })));
+
+/* ---- Sesli komut (yerel whisper.cpp) ---- */
+on("GET", "/voice/status", () => json(voiceStatus()));
+on("POST", "/voice/transcribe", async (req) => {
+  // Ses gövdesi ham ikili gönderilir (JSON değil); köken guard'ı zaten uygulandı
+  const mime = req.headers.get("x-audio-type") ?? "audio/webm";
+  const audio = new Uint8Array(await req.arrayBuffer());
+  const r = await transcribe(audio, mime);
+  if (!r.ok) return json(r, 422);
+  const text = stripWakeWord(r.text);
+  return json({ ok: true, raw: r.text, text });
+});
 
 /* ---- sohbet ---- */
 on("POST", "/chat/stream", async (req) => {
@@ -234,7 +389,8 @@ on("POST", "/chat/stream", async (req) => {
   return sse(
     async (emit) => {
       try {
-        await runChat({ sessions, sec, broadcast, db }, { session: b.session, text: b.text, capture: !!b.capture }, emit, ctrl.signal);
+        const origin = b.origin === "voice" ? "voice" : undefined;
+        await runChat(deps, { session: b.session, text: b.text, capture: !!b.capture, origin }, emit, ctrl.signal);
       } finally {
         if (sessions.running.get(b.session) === ctrl) sessions.running.delete(b.session);
         // Her durumda (bitti / Durdur / model yok / hata) session.json + diff.patch diske yazılır
@@ -427,6 +583,7 @@ export function start(port = PORT) {
       },
     },
   });
+  if (process.env.YAREN_SCHEDULER !== "0") scheduler.run();
   console.log(`[daemon] yaren-linux-dive ${VERSION} → http://${HOST}:${server.port}  (veri: ${DATA_DIR})`);
   audit({ model: null, action: "daemon", command: "başlat", result: `pid ${process.pid}` });
   return server;
@@ -436,6 +593,7 @@ let shuttingDown = false;
 async function shutdown() {
   if (shuttingDown) return;
   shuttingDown = true;
+  scheduler.stop();
   for (const c of sessions.running.values()) c.abort();
   killAllTerminals();
   stopAllMcp();

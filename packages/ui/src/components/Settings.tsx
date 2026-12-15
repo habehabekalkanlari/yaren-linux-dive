@@ -4,6 +4,7 @@ import { api } from "../api";
 import { useStore } from "../store";
 import { IconGear, IconX } from "./Icons";
 import { ModelSettings } from "./ModelSettings";
+import { ScheduleSettings } from "./ScheduleSettings";
 
 type Health = {
   version: string;
@@ -27,8 +28,11 @@ export function Settings() {
   useEffect(() => {
     window.yaren?.onHotkeyStatus((s) => setHkStatus(s.ok ? `${s.accel} etkin (${s.via})` : `${s.accel} kaydedilemedi (${s.via})`));
   }, []);
+  const [voice, setVoice] = useState<{ ok: boolean; reason?: string; hint?: string; model?: string } | null>(null);
   useEffect(() => {
-    if (open) api<Health>("/health").then(setHealth).catch(() => setHealth(null));
+    if (!open) return;
+    api<Health>("/health").then(setHealth).catch(() => setHealth(null));
+    api<{ ok: boolean; reason?: string; hint?: string; model?: string }>("/voice/status").then(setVoice).catch(() => setVoice(null));
   }, [open]);
   useEffect(() => {
     const onOpen = () => setOpen(true); // "Model yok" butonu → Ayarlar > Model
@@ -65,6 +69,17 @@ export function Settings() {
               <span className="label">Model</span>
               <span className="text-[12px] text-muted">Hangisini seçersen sadece o çalışır; diğerleri kapalı kalır, yedeğe geçilmez.</span>
               <ModelSettings />
+            </div>
+
+            <div className="flex flex-col gap-1.5">
+              <span className="label">Zamanlanmış görevler</span>
+              <ScheduleSettings />
+            </div>
+
+            <div className="flex flex-col gap-1.5">
+              <span className="label">Sesli komut (yerel)</span>
+              <span className={`mono ${voice?.ok ? "text-text" : "text-muted"}`}>{voice ? (voice.ok ? `whisper.cpp hazır · ${voice.model}` : voice.reason) : "…"}</span>
+              {voice && !voice.ok && voice.hint && <pre className="mono bg-term border border-line rounded-md p-2 text-muted whitespace-pre-wrap">{voice.hint}</pre>}
             </div>
 
             <div className="flex flex-col gap-1.5">

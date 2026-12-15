@@ -17,13 +17,30 @@ export const actions = {
   },
 
   async refreshSessions() {
-    const { sessions } = await api<{ sessions: Session[] }>("/sessions");
-    set({ sessions });
+    const [{ sessions }, { sessions: history }] = await Promise.all([
+      api<{ sessions: Session[] }>("/sessions"),
+      api<{ sessions: Session[] }>("/history").catch(() => ({ sessions: [] as Session[] })),
+    ]);
+    set({ sessions, history });
     const { activeId, messages } = get();
-    if (activeId && sessions.some((s) => s.id === activeId)) {
+    const known = sessions.some((s) => s.id === activeId) || history.some((s) => s.id === activeId);
+    if (activeId && known) {
       if (!messages.length || messages[0]?.session_id !== activeId) await actions.open(activeId);
     } else if (sessions[0]) await actions.open(sessions[0].id);
     else set({ activeId: null, messages: [] });
+  },
+
+  /** Görevi bitir → Geçmiş'e taşınır (silinmez). */
+  async finish(id: string) {
+    await api(`/sessions/${id}/finish`, { body: {} });
+    await actions.refreshSessions();
+  },
+
+  /** Geçmişten görev açılınca: oturum + mesajlar + hedef + diff.patch geri gelir; tekrar açık işe döner. */
+  async restore(id: string) {
+    await api(`/sessions/${id}/reopen`, { body: {} });
+    await actions.open(id);
+    await actions.refreshSessions();
   },
 
   /** Sadece Ayarlar > Model'de seçili sağlayıcıyı yoklar; hata metni olduğu gibi gösterilir. */
@@ -170,5 +187,12 @@ function onEvent(ev: string, d: any) {
   else if (ev === "settings") set({ hotkey: d.hotkey });
   else if (ev === "model_config") actions.refreshModels();
   else if (ev === "step" && d.session === get().activeId) set((s) => ({ steps: [...s.steps, d].slice(-20) }));
-  else if (ev === "sessions") api<{ sessions: Session[] }>("/sessions").then((r) => set({ sessions: r.sessions })).catch(() => {});
+  else if (ev === "sessions") {
+    api<{ sessions: Session[] }>("/sessions").then((r) => set({ sessions: r.sessions })).catch(() => {});
+    api<{ sessions: Session[] }>("/history").then((r) => set({ history: r.sessions })).catch(() => {});
+  } else if (ev === "proposals" && d.session === get().activeId) set((s) => ({ proposalTick: s.proposalTick + 1 }));
+  else if (ev === "multirun" && d.session === get().activeId) set((s) => ({ multiTick: s.multiTick + 1 }));
+  // Arka plan sohbeti (zamanlanmış görev / sesli komut): aktif oturumdaysa ekranı tazele
+  else if (ev === "chat:done" && d.session === get().activeId) actions.open(d.session).catch(() => {});
+  else if (ev === "chat:no_model" && d.session === get().activeId) set({ noModel: { tried: d.tried ?? [] } });
 }

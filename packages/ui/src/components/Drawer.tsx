@@ -4,6 +4,8 @@ import { api } from "../api";
 import { useStore, type State } from "../store";
 import { IconX } from "./Icons";
 import { McpPane } from "./McpPane";
+import { DiffText } from "./DiffView";
+import { ProposalList } from "./ProposalList";
 
 const TerminalPane = lazy(() => import("./TerminalPane")); // xterm sadece açılınca yüklenir (RAM)
 
@@ -45,23 +47,17 @@ export function Drawer() {
 
 type GitResp = { ok: boolean; branch?: string; files: { path: string; x: string; y: string }[]; diff: string; error?: string; restored?: boolean };
 
-function lineClass(l: string) {
-  if (l.startsWith("+") && !l.startsWith("+++")) return "text-text bg-hover";
-  if (l.startsWith("-") && !l.startsWith("---")) return "text-muted line-through decoration-line";
-  if (l.startsWith("diff ")) return "text-text font-medium mt-2";
-  return "text-muted";
-}
-
 function DiffPane() {
   const activeId = useStore((s) => s.activeId);
   const savedDiff = useStore((s) => s.savedDiff);
   const steps = useStore((s) => s.steps.length);
+  const proposalTick = useStore((s) => s.proposalTick);
   const [data, setData] = useState<GitResp | null>(null);
   const load = useCallback(() => {
     if (!activeId) return;
     api<GitResp>(`/git/status?session=${activeId}`).then(setData).catch(() => setData(null));
   }, [activeId]);
-  useEffect(load, [load, steps]);
+  useEffect(load, [load, steps, proposalTick]);
 
   // Worktree yoksa/silindiyse: son kaydedilen diff.patch (yeniden başlatmada geri gelir)
   const diff = data?.diff || (!data?.ok ? (savedDiff ?? "") : "");
@@ -84,6 +80,8 @@ function DiffPane() {
           Yenile
         </button>
       </div>
+      {activeId && <ProposalList session={activeId} refreshKey={`${proposalTick}-${steps}`} onDecided={load} />}
+      <div className="px-3 h-7 flex items-center label border-b border-line">{data?.ok ? "Worktree diff (kabul edilenler)" : "Kayıtlı diff.patch"}</div>
       {data?.ok && data.files.length > 0 && (
         <div className="px-3 py-2 border-b border-line max-h-32 overflow-y-auto">
           {data.files.map((f) => (
@@ -94,17 +92,7 @@ function DiffPane() {
           ))}
         </div>
       )}
-      <pre className="flex-1 overflow-auto bg-term mono p-3 leading-[1.55]">
-        {diff ? (
-          diff.split("\n").map((l, i) => (
-            <div key={i} className={lineClass(l)}>
-              {l || " "}
-            </div>
-          ))
-        ) : (
-          <span className="text-muted">Değişiklik yok.</span>
-        )}
-      </pre>
+      <DiffText diff={diff} className="flex-1 p-3 min-h-24" />
     </div>
   );
 }

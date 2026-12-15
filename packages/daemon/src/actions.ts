@@ -1,10 +1,9 @@
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { dirname, isAbsolute, relative, resolve } from "node:path";
 import { audit } from "./audit";
 import { execInput, planClick, planMouseMove, planType, type Button, type InputPlan } from "./desktop";
 import { callTool } from "./mcp";
+import type { Proposals } from "./proposals";
 import { sandboxExec } from "./sandbox";
-import { commandTouchesDenied, decisionText, isAllowed, isDeniedPath, type ActionKind, type Security } from "./security";
+import { commandTouchesDenied, decisionText, isAllowed, type ActionKind, type Security } from "./security";
 
 export type Action =
   | { action: "mouse_move"; x: number; y: number; target?: string }
@@ -14,7 +13,13 @@ export type Action =
   | { action: "file_write"; path: string; content: string }
   | { action: "mcp"; server: string; tool: string; args?: unknown };
 
-export type ActionResult = { status: "executed" | "dry_run" | "denied" | "error"; message: string; output?: string; plan?: string[] };
+export type ActionResult = {
+  status: "executed" | "dry_run" | "denied" | "error" | "proposed";
+  message: string;
+  output?: string;
+  plan?: string[];
+  proposal?: string;
+};
 
 export type ActionCtx = {
   sec: Security;
@@ -23,6 +28,9 @@ export type ActionCtx = {
   cwd: string | null; // worktree — ajan yazmaları yalnızca buraya
   signal?: AbortSignal;
   step?: (text: string, kind?: string) => void;
+  proposals?: Proposals; // file_write → öneri (Kabul/Reddet)
+  runId?: string | null; // çoklu çalıştırma: öneriler "held", seçilmezse asla yazılmaz
+  allowExec?: boolean; // çoklu çalıştırmada false: yan etki yok
 };
 
 export function validateAction(raw: any): Action | null {
@@ -70,23 +78,29 @@ export async function runAction(a: Action, ctx: ActionCtx): Promise<ActionResult
   const log = (result: string, decision?: string) =>
     audit({ model: ctx.model, action: d.kind, command: d.detail, result, decision, mode: ctx.sec.mode, session: ctx.session });
 
-  // 1) Varsayılan DENY
-  let target: string | null = null;
+  // 1) file_write ASLA doğrudan yazmaz: öneri olur → Git Diff'te Kabul Et / Reddet.
   if (a.action === "file_write") {
-    if (!ctx.cwd) {
+    if (!ctx.cwd || !ctx.session || !ctx.proposals) {
       log("reddedildi: worktree yok", "deny");
-      return { status: "denied", message: "Dosya yazmak için önce bir worktree oluştur (ana repo kirletilmez)." };
+      return { status: "denied", message: "Dosya yazmak için önce bir worktree görevi oluştur (ana repo kirletilmez)." };
     }
-    target = isAbsolute(a.path) ? resolve(a.path) : resolve(ctx.cwd, a.path);
-    const rel = relative(ctx.cwd, target);
-    if (rel.startsWith("..") || isAbsolute(rel)) {
-      log("reddedildi: worktree dışı", "deny");
-      return { status: "denied", message: `Worktree dışına yazılamaz: ${a.path}` };
-    }
-    if (isDeniedPath(target)) {
-      log("reddedildi: DENY yolu", "deny");
-      return { status: "denied", message: `Yasak yol (varsayılan DENY): ${a.path}` };
-    }
+    const r = await ctx.proposals.create({
+      session: ctx.session,
+      worktree: ctx.cwd,
+      path: a.path,
+      content: a.content,
+      model: ctx.model,
+      runId: ctx.runId ?? null,
+      held: !!ctx.runId,
+    });
+    if (!r.ok) return { status: "denied", message: r.error };
+    const msg = ctx.runId ? `Öneri hazır: ${r.path} (sonuç seçilirse Kabul/Reddet'e açılır)` : `Öneri hazır: ${r.path} — Git Diff'te Kabul Et / Reddet`;
+    ctx.step?.(msg, "proposal");
+    return { status: "proposed", message: msg, output: r.diff, proposal: r.id };
+  }
+  if (a.action === "exec" && ctx.allowExec === false) {
+    log("çalıştırılmadı: çoklu çalıştırmada komut yok", "deny");
+    return { status: "denied", message: "Çoklu çalıştırmada komut çalıştırılmaz; sonucu seçip tek başına çalıştır." };
   }
   if (a.action === "exec") {
     const hit = commandTouchesDenied(a.command);
@@ -123,10 +137,6 @@ export async function runAction(a: Action, ctx: ActionCtx): Promise<ActionResult
       const cwd = ctx.cwd ?? process.env.HOME!;
       const r = await sandboxExec(a.command, cwd, ctx.signal);
       output = `çıkış kodu ${r.code}\n${r.stdout}${r.stderr ? `\n[stderr]\n${r.stderr}` : ""}`;
-    } else if (a.action === "file_write" && target) {
-      if (!existsSync(dirname(target))) mkdirSync(dirname(target), { recursive: true });
-      writeFileSync(target, a.content);
-      output = `${a.content.length} karakter yazıldı`;
     } else if (a.action === "mcp") {
       output = JSON.stringify(await callTool(a.server, a.tool, a.args), null, 2).slice(0, 8000);
     }

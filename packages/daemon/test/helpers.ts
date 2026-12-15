@@ -6,7 +6,10 @@ export const ROOT = join(import.meta.dir, "../../..");
 
 /** Daemon'u yalıtılmış veri dizini ve test portlarıyla ayrı süreçte başlat. */
 export async function startDaemon(opts: { port: number; providerPorts: [number, number, number]; env?: Record<string, string> }) {
-  const data = mkdtempSync(join(tmpdir(), "yaren-test-"));
+  const data = opts.env?.YAREN_DATA_DIR ?? mkdtempSync(join(tmpdir(), "yaren-test-"));
+  // Worktree kökü veri dizininin DIŞINDA (gerçek kurulumdaki ~/Yaren-Worktrees gibi).
+  // Veri dizini (.env, dive.db) ajan yazmalarına kapalıdır.
+  const worktreeRoot = opts.env?.YAREN_WORKTREE_ROOT ?? mkdtempSync(join(tmpdir(), "yaren-wt-"));
   const proc = Bun.spawn(["bun", join(ROOT, "packages/daemon/src/server.ts")], {
     cwd: ROOT,
     stdout: "pipe",
@@ -15,22 +18,30 @@ export async function startDaemon(opts: { port: number; providerPorts: [number, 
       ...process.env,
       YAREN_PORT: String(opts.port),
       YAREN_DATA_DIR: data,
-      YAREN_WORKTREE_ROOT: join(data, "worktrees"),
+      YAREN_WORKTREE_ROOT: worktreeRoot,
       YAREN_PROVIDER_PORTS: opts.providerPorts.join(","),
       ...opts.env,
     },
   });
   const base = `http://127.0.0.1:${opts.port}`;
-  for (let i = 0; i < 80; i++) {
+  let ready = false;
+  for (let i = 0; i < 80 && !ready; i++) {
+    // Portta BAŞKA bir daemon (ör. önceki testten artakalan) olabilir: data_dir eşleşmeli
     try {
       const r = await fetch(`${base}/health`);
-      if (r.ok) break;
+      if (r.ok && (await r.json()).data_dir === data) ready = true;
     } catch {}
-    await Bun.sleep(100);
+    if (!ready) await Bun.sleep(100);
+  }
+  if (!ready) {
+    proc.kill();
+    const err = await new Response(proc.stderr as ReadableStream).text().catch(() => "");
+    throw new Error(`Test daemon'u port ${opts.port}'da başlamadı (port başka süreçte olabilir). stderr: ${err.slice(0, 400)}`);
   }
   return {
     base,
     data,
+    worktreeRoot,
     proc,
     async stop() {
       proc.kill();
@@ -75,16 +86,35 @@ export async function readSse(r: Response, onEvent?: (ev: string, data: any) => 
   return events;
 }
 
+/** Git deposu kur (tek commit). */
+export function makeRepo(files: Record<string, string>) {
+  const { mkdtempSync, writeFileSync } = require("node:fs") as typeof import("node:fs");
+  const repo = mkdtempSync(join(tmpdir(), "yaren-repo-"));
+  const env = { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
+  const git = (...a: string[]) => Bun.spawnSync(["git", "-C", repo, ...a], { env });
+  git("init", "-q", "-b", "main");
+  for (const [f, c] of Object.entries(files)) writeFileSync(join(repo, f), c);
+  git("add", ".");
+  git("commit", "-q", "-m", "ilk");
+  return repo;
+}
+
+/** Model cevabı olarak file_write eylemi üreten metin. */
+export const writeAction = (path: string, content: string, note = "Değiştiriyorum.") =>
+  `${note}\n\`\`\`action\n${JSON.stringify({ action: "file_write", path, content })}\n\`\`\``;
+
 /** Ollama'yı taklit eden yerel sahte sunucu. Yavaş akar ki Durdur test edilebilsin. */
-export function fakeOllama(port: number, opts: { reply: string; delayMs?: number; tokens?: number }) {
+export function fakeOllama(port: number, opts: { reply: string | ((model: string) => string); delayMs?: number; tokens?: number; models?: string[] }) {
   let aborted = 0;
   let served = 0;
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port,
-    fetch(req) {
+    async fetch(req) {
       const url = new URL(req.url);
-      if (url.pathname === "/api/tags") return Response.json({ models: [{ name: "sahte:4b" }] });
+      if (url.pathname === "/api/tags") return Response.json({ models: (opts.models ?? ["sahte:4b"]).map((name) => ({ name })) });
+      const reqBody = url.pathname === "/api/chat" ? await req.json() : null;
+      const reply = typeof opts.reply === "function" ? opts.reply(reqBody?.model ?? "") : opts.reply;
       if (url.pathname === "/api/chat") {
         served++;
         const enc = new TextEncoder();
@@ -95,7 +125,7 @@ export function fakeOllama(port: number, opts: { reply: string; delayMs?: number
           start(c) {
             timer = setInterval(() => {
               if (i < n) {
-                c.enqueue(enc.encode(JSON.stringify({ message: { content: n === 1 ? opts.reply : `${opts.reply}${i} ` }, done: false }) + "\n"));
+                c.enqueue(enc.encode(JSON.stringify({ message: { content: n === 1 ? reply : `${reply}${i} ` }, done: false }) + "\n"));
                 i++;
               } else {
                 c.enqueue(enc.encode(JSON.stringify({ done: true, prompt_eval_count: 100, eval_count: n }) + "\n"));

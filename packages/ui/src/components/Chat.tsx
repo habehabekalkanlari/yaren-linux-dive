@@ -6,6 +6,7 @@ import { Composer } from "./Composer";
 import { Markdown } from "./Markdown";
 import { openModelSettings } from "./ModelSelect";
 import { PermissionCard } from "./PermissionCard";
+import { MultiRunView } from "./MultiRunView";
 
 const STEP_MARK: Record<string, string> = {
   screen: "◉",
@@ -18,6 +19,7 @@ const STEP_MARK: Record<string, string> = {
   goal: "◆",
   file: "@",
   skill: "$",
+  proposal: "±",
 };
 
 function StepLine({ text, kind }: { text: string; kind: string }) {
@@ -39,8 +41,16 @@ function Bubble({ m }: { m: Message }) {
     );
   if (m.role === "user")
     return (
-      <div className="self-end max-w-[80%] bg-card border border-line rounded-lg px-3 py-2 whitespace-pre-wrap break-words">{m.content}</div>
+      <>
+        <div className="self-end max-w-[80%] bg-card border border-line rounded-lg px-3 py-2 whitespace-pre-wrap break-words">
+          {m.meta?.origin === "voice" && <span className="label mr-2">ses</span>}
+          {m.meta?.origin === "schedule" && <span className="label mr-2">zamanlanmış</span>}
+          {m.content}
+        </div>
+        {m.meta?.multirun && <MultiRunView id={m.meta.multirun} />}
+      </>
     );
+  if (m.meta?.multirun && m.meta?.chosen) return null; // seçilen sonuç zaten yan yana kartta görünüyor
   return (
     <div className="max-w-[92%]">
       <Markdown text={m.content} />

@@ -1,0 +1,405 @@
+/**
+ * Yaren Linux Dive daemon — 127.0.0.1:4096
+ * HTTP + SSE + WS. Sadece yerel. Bulut / auth / relay / senkron YOK.
+ */
+import { existsSync } from "node:fs";
+import { join, normalize } from "node:path";
+import { runAction, validateAction } from "./actions";
+import { runChat } from "./agent";
+import { audit, tailAudit } from "./audit";
+import { listSkills, SLASH_COMMANDS } from "./composer";
+import { ALLOWED_HOSTS, ALLOWED_ORIGINS, AUDIT_PATH, CONTEXT_WARN_TOKENS, DATA_DIR, HOST, PORT, UI_DIST, WORKTREE_ROOT } from "./config";
+import { getSetting, openDb, setSetting } from "./db";
+import { activeWindow, captureScreen, screenScale, ydotoolStatus } from "./desktop";
+import { status as gitStatus } from "./git";
+import { listAllTools, stopAllMcp } from "./mcp";
+import { probeProviders } from "./models";
+import { MODE_LABEL, MODES, Security, type Mode } from "./security";
+import { Sessions } from "./sessions";
+import { attach, createTerminal, getTerminal, killAllTerminals, killTerminal, resizeTerminal, writeTerminal } from "./terminal";
+
+const VERSION = "0.1.0";
+const db = openDb();
+
+/* ---------- olay yayını (UI'nın /events SSE aboneleri) ---------- */
+const subscribers = new Set<(ev: string, data: unknown) => void>();
+const broadcast = (ev: string, data: unknown) => {
+  for (const s of subscribers) s(ev, data);
+};
+const sec = new Security(db, broadcast);
+const sessions = new Sessions(db, broadcast);
+
+const json = (data: unknown, status = 200) =>
+  new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
+const bad = (message: string, status = 400) => json({ error: message }, status);
+
+async function body<T = any>(req: Request): Promise<T> {
+  try {
+    return (await req.json()) as T;
+  } catch {
+    return {} as T;
+  }
+}
+
+/**
+ * SSE yanıtı. persistent=false ise run() bitince akış kapanır (/chat/stream).
+ * İstemci bağlantıyı keserse (Durdur / sekme kapandı) onClose çağrılır → AbortController.abort().
+ */
+function sse(
+  run: (emit: (ev: string, data: unknown) => void) => Promise<void> | void,
+  opts: { persistent?: boolean; onClose?: () => void } = {},
+) {
+  const enc = new TextEncoder();
+  let closed = false;
+  let ping: ReturnType<typeof setInterval> | undefined;
+  const close = (ctrl?: ReadableStreamDefaultController<Uint8Array>) => {
+    if (closed) return;
+    closed = true;
+    if (ping) clearInterval(ping);
+    opts.onClose?.();
+    try { ctrl?.close(); } catch {}
+  };
+  const stream = new ReadableStream<Uint8Array>({
+    start(ctrl) {
+      const emit = (ev: string, data: unknown) => {
+        if (closed) return;
+        try {
+          ctrl.enqueue(enc.encode(`event: ${ev}\ndata: ${JSON.stringify(data)}\n\n`));
+        } catch {
+          close();
+        }
+      };
+      ping = setInterval(() => emit("ping", {}), 15_000);
+      emit("open", {});
+      void (async () => {
+        try {
+          await run(emit);
+        } catch (e) {
+          emit("error", { message: (e as Error).message });
+          emit("done", { reason: "error" });
+        }
+        if (!opts.persistent) close(ctrl);
+      })();
+    },
+    cancel() {
+      close();
+    },
+  });
+  return new Response(stream, {
+    headers: { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-store", "x-accel-buffering": "no" },
+  });
+}
+
+/* ---------- güvenlik: köken / host kontrolü (DNS rebinding + CSRF) ---------- */
+function guard(req: Request): Response | null {
+  const host = req.headers.get("host") ?? "";
+  if (!ALLOWED_HOSTS.has(host)) return bad("Yerel olmayan host reddedildi", 403);
+  const origin = req.headers.get("origin");
+  if (origin && !ALLOWED_ORIGINS.has(origin)) return bad("Köken reddedildi", 403);
+  if (req.method !== "GET" && req.method !== "HEAD" && req.method !== "OPTIONS") {
+    const ct = req.headers.get("content-type") ?? "";
+    if (!ct.includes("application/json")) return bad("Content-Type application/json olmalı", 415);
+  }
+  return null;
+}
+
+/* ---------- ayarlar ---------- */
+const DEFAULT_SETTINGS = { hotkey: "Super+Space", captureMaxEdge: 1280 };
+const settings = () => ({ ...DEFAULT_SETTINGS, ...getSetting<Record<string, unknown>>(db, "app", {}) });
+
+export type Route = (req: Request, url: URL, params: string[]) => Promise<Response> | Response;
+const routes: [string, RegExp, Route][] = [];
+const on = (method: string, path: string, h: Route) =>
+  routes.push([method, new RegExp("^" + path.replace(/:[a-z]+/g, "([^/]+)") + "$"), h]);
+
+on("GET", "/health", async () => {
+  const [providers, ydo] = await Promise.all([probeProviders(800), ydotoolStatus()]);
+  const anyModel = providers.some((p) => p.up && p.models.length);
+  return json({
+    ok: true,
+    name: "yaren-linux-dive",
+    version: VERSION,
+    pid: process.pid,
+    rss_mb: Math.round(process.memoryUsage().rss / 1048576),
+    session_type: process.env.XDG_SESSION_TYPE ?? null,
+    desktop: process.env.XDG_CURRENT_DESKTOP ?? null,
+    model: anyModel ? "var" : "Model yok",
+    providers: providers.map(({ id, label, up, models, error }) => ({ id, label, up, models: models.length, error })),
+    ydotool: ydo,
+    live: sec.liveMode,
+    mode: sec.mode,
+    data_dir: DATA_DIR,
+    worktree_root: WORKTREE_ROOT,
+  });
+});
+
+on("GET", "/events", () => {
+  let sub: ((ev: string, data: unknown) => void) | null = null;
+  return sse(
+    (emit) => {
+      sub = emit;
+      subscribers.add(emit);
+      emit("hello", { mode: sec.mode, live: sec.liveMode, pending: sec.pending(), running: [...sessions.running.keys()] });
+    },
+    { persistent: true, onClose: () => void (sub && subscribers.delete(sub)) },
+  );
+});
+
+on("GET", "/models", async () => {
+  const providers = await probeProviders();
+  const models = providers.flatMap((p) => p.models.map((m) => ({ id: `${p.id}/${m}`, provider: p.label, name: m })));
+  return json({ providers, models, empty: models.length === 0, contextWarn: CONTEXT_WARN_TOKENS });
+});
+
+/* ---- oturumlar ---- */
+on("GET", "/sessions", () => json({ sessions: sessions.list() }));
+on("POST", "/sessions", async (req) => {
+  const b = await body(req);
+  try {
+    return json({ session: await sessions.create({ title: b.title, goal: b.goal, project: b.project || null, task: b.task || null }) });
+  } catch (e) {
+    return bad((e as Error).message);
+  }
+});
+on("GET", "/sessions/:id", (_r, _u, [id]) => {
+  const s = sessions.get(id);
+  if (!s) return bad("Oturum yok", 404);
+  if (s.unread) sessions.update(id, { unread: 0 });
+  return json({ session: s, messages: sessions.messages(id), notes: sessions.notes(id), savedDiff: sessions.savedDiff(id), running: sessions.running.has(id) });
+});
+on("PATCH", "/sessions/:id", async (req, _u, [id]) => {
+  if (!sessions.get(id)) return bad("Oturum yok", 404);
+  const b = await body(req);
+  const pinned = b.pinned === undefined ? undefined : b.pinned ? 1 : 0;
+  return json({ session: sessions.update(id, { title: b.title, goal: b.goal, pinned, model: b.model }) });
+});
+on("DELETE", "/sessions/:id", (_r, _u, [id]) => (sessions.remove(id), json({ ok: true })));
+
+/* ---- sohbet ---- */
+on("POST", "/chat/stream", async (req) => {
+  const b = await body(req);
+  if (!b.session || typeof b.text !== "string") return bad("session ve text gerekli");
+  if (!sessions.get(b.session)) return bad("Oturum yok", 404);
+  if (sessions.running.has(b.session)) return bad("Bu oturumda zaten çalışan bir istek var", 409);
+  const ctrl = new AbortController();
+  sessions.running.set(b.session, ctrl);
+  sessions.changed();
+  return sse(
+    async (emit) => {
+      try {
+        await runChat({ sessions, sec, broadcast }, { session: b.session, text: b.text, model: b.model, capture: !!b.capture }, emit, ctrl.signal);
+      } finally {
+        if (sessions.running.get(b.session) === ctrl) sessions.running.delete(b.session);
+        // Her durumda (bitti / Durdur / model yok / hata) session.json + diff.patch diske yazılır
+        await sessions.snapshot(b.session).catch((e) => console.error(`[daemon] snapshot: ${(e as Error).message}`));
+        sessions.changed();
+      }
+    },
+    { onClose: () => ctrl.abort() }, // istemci bağlantıyı keserse (Durdur) model akışı da kesilir
+  );
+});
+on("POST", "/chat/stop", async (req) => {
+  const b = await body(req);
+  const c = b.session ? sessions.running.get(b.session) : undefined;
+  c?.abort();
+  return json({ stopped: !!c });
+});
+
+/* ---- ekran / pencere ---- */
+on("POST", "/screen/capture", async (req) => {
+  const b = await body(req);
+  const r = await captureScreen({ maxEdge: b.maxEdge ?? (settings().captureMaxEdge as number) });
+  return json(r, r.ok ? 200 : 503);
+});
+on("GET", "/window/active", async () => json(await activeWindow()));
+on("GET", "/screen/info", async () => json({ scale: await screenScale() }));
+
+/* ---- girdi: dry-run + izin kartı + audit runAction içinde ---- */
+const inputRoute =
+  (kind: "mouse_move" | "click" | "type"): Route =>
+  async (req) => {
+    const b = await body(req);
+    const a = validateAction({ ...b, action: kind });
+    if (!a) return bad("Geçersiz parametre");
+    const r = await runAction(a, { sec, session: b.session ?? null, model: b.model ?? "kullanıcı", cwd: null, signal: req.signal });
+    return json(r, r.status === "denied" ? 403 : r.status === "error" ? 500 : 200);
+  };
+on("POST", "/input/mouse_move", inputRoute("mouse_move"));
+on("POST", "/input/click", inputRoute("click"));
+on("POST", "/input/type", inputRoute("type"));
+on("GET", "/input/status", async () => json({ ydotool: await ydotoolStatus(), live: sec.liveMode }));
+
+/* ---- izinler / mod / canlı ---- */
+on("GET", "/permissions", () => json({ pending: sec.pending(), history: sec.history() }));
+on("POST", "/permissions/:id", async (req, _u, [id]) => {
+  const b = await body(req);
+  if (b.decision !== "allow" && b.decision !== "deny") return bad("decision: allow | deny");
+  return sec.decide(id, b.decision) ? json({ ok: true }) : bad("İzin bulunamadı ya da zaten karara bağlandı", 404);
+});
+on("GET", "/mode", () => json({ mode: sec.mode, label: MODE_LABEL[sec.mode], modes: MODES.map((m) => ({ id: m, label: MODE_LABEL[m] })) }));
+on("POST", "/mode", async (req) => {
+  const b = await body(req);
+  if (b.cycle) sec.cycleMode();
+  else if ((MODES as readonly string[]).includes(b.mode)) sec.setMode(b.mode as Mode);
+  else return bad("Geçersiz mod");
+  return json({ mode: sec.mode, label: MODE_LABEL[sec.mode] });
+});
+on("POST", "/live", async (req) => {
+  const b = await body(req);
+  if (b.on === true) {
+    if (b.confirm !== "CANLI") return bad("Canlı mod için açık onay gerekli", 403);
+    const st = await ydotoolStatus();
+    if (!st.ok) return bad(`Canlı mod açılamadı: ${st.reason}`, 409);
+    sec.setLive(true);
+  } else sec.setLive(false);
+  return json({ live: sec.liveMode });
+});
+
+/* ---- terminal (WS /terminal/:id) ---- */
+on("POST", "/terminal/create", async (req) => {
+  const b = await body(req);
+  return json(createTerminal({ cwd: b.cwd, cols: b.cols, rows: b.rows }));
+});
+on("DELETE", "/terminal/:id", (_r, _u, [id]) => (killTerminal(id), json({ ok: true })));
+
+/* ---- git ---- */
+on("GET", "/git/status", async (_r, url) => {
+  const sid = url.searchParams.get("session");
+  const s = sid ? sessions.get(sid) : null;
+  const path = url.searchParams.get("path") || s?.worktree || s?.project;
+  if (!path) return json({ ok: false, error: "Bu oturumda proje/worktree yok", files: [], diff: s ? (sessions.savedDiff(s.id) ?? "") : "" });
+  const st = await gitStatus(path);
+  if (!st.ok && s) return json({ ...st, diff: sessions.savedDiff(s.id) ?? "", restored: true }); // worktree silinmişse son diff.patch
+  if (s && st.ok) await sessions.snapshot(s.id).catch(() => {}); // görülen diff her zaman diske de yazılır
+  return json(st);
+});
+
+/* ---- MCP / composer / audit / ayarlar ---- */
+on("GET", "/mcp/tools", async () => json(await listAllTools()));
+on("GET", "/composer", () => json({ commands: SLASH_COMMANDS, skills: listSkills() }));
+on("GET", "/audit", (_r, url) => json({ path: AUDIT_PATH, entries: tailAudit(Number(url.searchParams.get("limit") || 100)) }));
+on("GET", "/settings", () => json(settings()));
+on("POST", "/settings", async (req) => {
+  const b = await body(req);
+  const next = { ...settings() };
+  if (typeof b.hotkey === "string" && /^[A-Za-z0-9+ ]{3,40}$/.test(b.hotkey)) next.hotkey = b.hotkey;
+  if (typeof b.captureMaxEdge === "number") next.captureMaxEdge = Math.max(640, Math.min(2880, b.captureMaxEdge));
+  setSetting(db, "app", next);
+  broadcast("settings", next);
+  return json(next);
+});
+
+/* ---------- statik UI ---------- */
+const MIME: Record<string, string> = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".woff2": "font/woff2",
+  ".woff": "font/woff",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+};
+const CSP = [
+  "default-src 'self'",
+  `connect-src 'self' ws://${HOST}:${PORT}`,
+  "img-src 'self' data:",
+  "style-src 'self' 'unsafe-inline'",
+  "font-src 'self'",
+  "script-src 'self'",
+  "object-src 'none'",
+  "base-uri 'none'",
+  "frame-ancestors 'none'",
+].join("; ");
+
+function serveStatic(pathname: string): Response {
+  const rel = normalize(decodeURIComponent(pathname)).replace(/^(\.\.(\/|$))+/, "");
+  let file = join(UI_DIST, rel === "/" ? "index.html" : rel);
+  if (!file.startsWith(UI_DIST + "/") || !existsSync(file) || file.endsWith("/")) file = join(UI_DIST, "index.html");
+  if (!existsSync(file)) return new Response("UI derlenmedi: bun run build:ui", { status: 503 });
+  const ext = file.slice(file.lastIndexOf("."));
+  const headers: Record<string, string> = { "content-type": MIME[ext] ?? "application/octet-stream", "x-content-type-options": "nosniff" };
+  if (ext === ".html") headers["content-security-policy"] = CSP;
+  if (file.includes("/assets/")) headers["cache-control"] = "public, max-age=31536000, immutable";
+  return new Response(Bun.file(file), { headers });
+}
+
+/* ---------- sunucu ---------- */
+type WsData = { term: string; detach?: () => void };
+
+export function start(port = PORT) {
+  const server = Bun.serve<WsData>({
+    hostname: HOST, // ASLA 0.0.0.0
+    port,
+    idleTimeout: 0, // SSE akışları uzun sürebilir
+    async fetch(req, srv) {
+      const url = new URL(req.url);
+      const denied = guard(req);
+      if (denied) return denied;
+      const wsm = url.pathname.match(/^\/terminal\/([^/]+)$/);
+      if (wsm && req.headers.get("upgrade")?.toLowerCase() === "websocket") {
+        if (!getTerminal(wsm[1])) return bad("Terminal yok", 404);
+        return srv.upgrade(req, { data: { term: wsm[1] } }) ? undefined : bad("WS yükseltme başarısız", 400);
+      }
+      for (const [method, re, h] of routes) {
+        if (method !== req.method) continue;
+        const m = url.pathname.match(re);
+        if (!m) continue;
+        try {
+          return await h(req, url, m.slice(1).map(decodeURIComponent));
+        } catch (e) {
+          console.error(`[daemon] ${req.method} ${url.pathname}: ${(e as Error).message}`);
+          return bad("İç hata", 500);
+        }
+      }
+      if (req.method === "GET") return serveStatic(url.pathname);
+      return bad("Bulunamadı", 404);
+    },
+    websocket: {
+      maxPayloadLength: 1 << 20,
+      open(ws) {
+        ws.data.detach =
+          attach(ws.data.term, (chunk) => {
+            if (chunk === null) ws.close(1000, "çıkış");
+            else ws.send(chunk);
+          }) ?? undefined;
+      },
+      message(ws, msg) {
+        const text = typeof msg === "string" ? msg : new TextDecoder().decode(msg);
+        if (text.startsWith("\u0000")) {
+          try {
+            const c = JSON.parse(text.slice(1));
+            if (c.type === "resize") resizeTerminal(ws.data.term, Number(c.cols), Number(c.rows));
+          } catch {}
+          return;
+        }
+        writeTerminal(ws.data.term, text);
+      },
+      close(ws) {
+        ws.data.detach?.();
+      },
+    },
+  });
+  console.log(`[daemon] yaren-linux-dive ${VERSION} → http://${HOST}:${server.port}  (veri: ${DATA_DIR})`);
+  audit({ model: null, action: "daemon", command: "başlat", result: `pid ${process.pid}` });
+  return server;
+}
+
+let shuttingDown = false;
+async function shutdown() {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  for (const c of sessions.running.values()) c.abort();
+  killAllTerminals();
+  stopAllMcp();
+  // Kapanırken worktree'li oturumların diff'ini kaydet (en fazla 3 sn)
+  const snaps = sessions.list().filter((s) => s.worktree).slice(0, 20).map((s) => sessions.snapshot(s.id).catch(() => {}));
+  await Promise.race([Promise.all(snaps), Bun.sleep(3000)]);
+  try { db.close(); } catch {}
+  process.exit(0);
+}
+
+if (import.meta.main) {
+  process.on("SIGINT", shutdown);
+  process.on("SIGTERM", shutdown);
+  start();
+}

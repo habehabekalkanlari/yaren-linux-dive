@@ -1,0 +1,26 @@
+{
+  "name": "yaren-linux-dive",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Yerel, offline-first Linux masaüstü AI ajanı (Bun + TypeScript + React + Electron)",
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "dev": "bun run build:ui && cd packages/desktop && bun run start",
+    "build:ui": "cd packages/ui && bun run build",
+    "dev:ui": "cd packages/ui && bun run dev",
+    "daemon": "bun packages/daemon/src/server.ts",
+    "icon": "bun packages/desktop/icon.mjs packages/desktop/assets/icon.png",
+    "typecheck": "tsc -p packages/daemon/tsconfig.json && tsc -p packages/ui/tsconfig.json",
+    "test": "bun test --timeout 60000 packages/daemon/test"
+  },
+  "trustedDependencies": [
+    "electron"
+  ],
+  "devDependencies": {
+    "@types/bun": "^1.4.5",
+    "typescript": "^5.9.3"
+  }
+}

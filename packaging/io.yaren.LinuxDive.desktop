@@ -1,0 +1,16 @@
+[Desktop Entry]
+Type=Application
+Name=Yaren Linux Dive
+GenericName=Yerel AI Ajanı
+Comment=Offline-first masaüstü ajanı (Wayland)
+Exec=yaren-linux-dive %U
+Icon=io.yaren.LinuxDive
+Terminal=false
+Categories=Utility;Development;
+StartupWMClass=io.yaren.LinuxDive
+X-KDE-StartupNotify=false
+Actions=HUD;
+
+[Desktop Action HUD]
+Name=Dive HUD aç/kapat
+Exec=yaren-linux-dive --toggle-hud

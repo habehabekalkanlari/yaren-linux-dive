@@ -1,0 +1,111 @@
+@import "@fontsource/inter/400.css";
+@import "@fontsource/inter/500.css";
+@import "@fontsource/inter/600.css";
+@import "@fontsource/jetbrains-mono/400.css";
+@import "@fontsource/jetbrains-mono/500.css";
+@import "tailwindcss";
+
+/* yaren-obsidian — birebir token'lar. Değiştirme. */
+@theme {
+  --color-*: initial;
+  --color-bg: #202020; /* zemin */
+  --color-card: #2c2c2c; /* kart */
+  --color-hover: #353535; /* hover */
+  --color-line: #383838; /* kenarlık 1px */
+  --color-accent: #ff7b00; /* vurgu: SADECE buton + aktif sekme */
+  --color-text: #ebebeb; /* metin */
+  --color-muted: #9a9a9a; /* ikincil */
+  --color-term: #171717; /* terminal zemini */
+  --color-transparent: transparent;
+  --color-black: #000;
+
+  --font-sans: "Inter", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+  body {
+    @apply bg-bg text-text font-sans antialiased;
+    font-size: 13px;
+    line-height: 1.5;
+    overflow: hidden;
+  }
+  body.hud {
+    background: transparent;
+  }
+  ::selection {
+    background: #353535;
+  }
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: #383838 transparent;
+  }
+  button {
+    cursor: pointer;
+  }
+  button:disabled {
+    cursor: default;
+    opacity: 0.5;
+  }
+  :focus-visible {
+    outline: 1px solid #9a9a9a;
+    outline-offset: 1px;
+  }
+}
+
+@layer components {
+  /* Birincil buton — vurgu rengi yalnızca burada */
+  .btn-primary {
+    @apply bg-accent text-black font-medium rounded-md px-3 h-8 text-[13px] inline-flex items-center gap-1.5;
+  }
+  .btn {
+    @apply bg-card text-text border border-line rounded-md px-3 h-8 text-[13px] inline-flex items-center gap-1.5 hover:bg-hover;
+  }
+  .btn-ghost {
+    @apply text-muted rounded-md px-2 h-7 inline-flex items-center gap-1.5 hover:bg-hover hover:text-text;
+  }
+  .card {
+    @apply bg-card border border-line rounded-lg;
+  }
+  .tab {
+    @apply h-9 px-3 text-[13px] text-muted border-b-2 border-transparent hover:text-text;
+  }
+  .tab-active {
+    @apply text-text border-accent;
+  }
+  .input {
+    @apply bg-bg border border-line rounded-md px-2.5 h-8 text-[13px] text-text placeholder:text-muted outline-none focus:border-muted;
+  }
+  .mono {
+    @apply font-mono text-[12px];
+  }
+  .label {
+    @apply text-[11px] uppercase tracking-wider text-muted font-medium;
+  }
+}
+
+.md p {
+  margin: 0.25rem 0;
+}
+.md pre {
+  @apply bg-term border border-line rounded-md p-3 my-2 overflow-x-auto font-mono text-[12px];
+}
+.md code {
+  @apply font-mono text-[12px];
+}
+.md :not(pre) > code {
+  @apply bg-card border border-line rounded px-1;
+}
+
+.xterm {
+  height: 100%;
+  padding: 6px;
+}
+.xterm-viewport {
+  background-color: #171717 !important;
+}

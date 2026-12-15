@@ -1,0 +1,28 @@
+# Yaren Linux Dive — ajan kuralları (bu depo üzerinde çalışan her ajan için)
+
+## Kesin kurallar
+- SIFIR bulut / mobil / relay / auth / senkron. Hesap, telemetri, uzak API EKLEME.
+- Ağ trafiği yalnızca: 127.0.0.1:4096 (daemon), 127.0.0.1:11434 (Ollama), 127.0.0.1:1234 (LM Studio),
+  127.0.0.1:8080 (llama-server). Daemon'da dışarı istek yalnızca `localFetch` (packages/daemon/src/config.ts) ile yapılır.
+- Sırlar / token asla log'a, git'e, chat'e yazılmaz. Audit ve dışa yazılan her metin `redact()` ten geçer.
+- Canlı fare/tıklama/yazma varsayılan KAPALI (dry-run). Canlı mod daemon her açıldığında kapalı başlar.
+- click / type / exec / file_write / mcp → izin kartı + audit.log. Reddedilen işlem asla çalışmaz.
+- Varsayılan DENY: ~/.config, ~/.ssh, ~/.gnupg, .env* — hiçbir izin modu bunu açamaz.
+- Model yoksa cevap UYDURMA. UI "Model yok" der.
+- Aktif pencere okunamazsa "Pencere okunamadı" de; tahmin etme.
+
+## Wayland gerçeği
+- X11 API'si (xdotool, xwininfo, mss) KULLANMA.
+- Ekran: xdg-desktop-portal → spectacle → grim. Fare/klavye: ydotool (+ ydotoold ayakta).
+- Aktif pencere: KWin betiği (gdbus + journal). Alt+Space KRunner'ındır; varsayılan kısayol Super+Space.
+
+## Tasarım token'ları (yaren-obsidian) — değiştirme
+- Zemin #202020, Kart #2c2c2c, Hover #353535, Kenarlık 1px #383838, Terminal #171717
+- Vurgu #ff7b00 SADECE buton + aktif sekme. Metin #ebebeb, İkincil #9a9a9a
+- UI: Inter, Kod/Terminal/Diff/Metrik: JetBrains Mono
+- Dashboard / stat kartı / grafik EKLEME. Yeni renk/ikon seti uydurma.
+
+## Kod düzeni
+- Bun workspaces: packages/daemon (Bun, bağımlılıksız), packages/ui (React+Tailwind v4+Vite), packages/desktop (Electron).
+- UI metinleri Türkçe. Düşük RAM (7.6GB) hedefi: ağır kütüphane ekleme, tembel yükle.
+- Değişiklikten sonra: `bun run typecheck && bun run test`.

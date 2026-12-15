@@ -1,0 +1,14 @@
+node_modules/
+packages/ui/dist/
+*.log
+.env
+.env.*
+!.env.example
+*.db
+*.db-*
+*.sqlite
+/packaging/pkg/
+/packaging/src/
+/packaging/*.tar.gz
+*.pkg.tar.*
+.DS_Store

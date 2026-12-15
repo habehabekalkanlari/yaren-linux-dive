@@ -1,0 +1,63 @@
+import { useSyncExternalStore } from "react";
+import type { ActiveWindow, Ctx, Message, Mode, ModelEntry, PermissionCard, Session } from "./types";
+
+/** Hafif global durum (bağımlılıksız). */
+export type Step = { id: number; text: string; kind: string; at: number };
+export type State = {
+  connected: boolean;
+  sessions: Session[];
+  activeId: string | null;
+  messages: Message[];
+  savedDiff: string | null;
+  streaming: boolean;
+  draft: string; // akan asistan metni
+  steps: Step[]; // aktif oturumun son adımları (HUD için de)
+  pending: PermissionCard[];
+  mode: Mode;
+  live: boolean;
+  models: ModelEntry[];
+  modelsLoaded: boolean;
+  model: string | null; // seçili "provider/model" ya da null = otomatik (fallback zinciri)
+  noModel: { tried: string[] } | null;
+  ctx: Ctx | null;
+  window: ActiveWindow | null;
+  error: string | null;
+  hotkey: string;
+  drawer: "diff" | "terminal" | "mcp" | null;
+};
+
+let state: State = {
+  connected: false,
+  sessions: [],
+  activeId: localStorage.getItem("yaren.active"),
+  messages: [],
+  savedDiff: null,
+  streaming: false,
+  draft: "",
+  steps: [],
+  pending: [],
+  mode: "ask",
+  live: false,
+  models: [],
+  modelsLoaded: false,
+  model: localStorage.getItem("yaren.model") || null,
+  noModel: null,
+  ctx: null,
+  window: null,
+  error: null,
+  hotkey: "Super+Space",
+  drawer: (localStorage.getItem("yaren.drawer") as State["drawer"]) ?? "diff",
+};
+
+const listeners = new Set<() => void>();
+export const get = () => state;
+export function set(patch: Partial<State> | ((s: State) => Partial<State>)) {
+  state = { ...state, ...(typeof patch === "function" ? patch(state) : patch) };
+  for (const l of listeners) l();
+}
+export function useStore<T>(sel: (s: State) => T): T {
+  return useSyncExternalStore(
+    (cb) => (listeners.add(cb), () => listeners.delete(cb)),
+    () => sel(state),
+  );
+}

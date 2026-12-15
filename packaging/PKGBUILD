@@ -1,0 +1,51 @@
+# Maintainer: emrah
+# Arch / CachyOS paketi. Yerel kaynaktan derler (ağ: sadece bun install sırasında npm deposu).
+# Kullanım:  cd packaging && makepkg -si
+pkgname=yaren-linux-dive
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Yerel, offline-first Linux masaüstü AI ajanı (Wayland/KDE)"
+arch=('x86_64')
+url="file:///home/emrah/Desktop/freefall/yaren-linux-dive"
+license=('MIT')
+# electron: sistem Electron'u (paket içine Chromium gömülmez → disk/RAM tasarrufu)
+depends=('bun' 'electron' 'git' 'zsh' 'bubblewrap' 'ydotool' 'python-gobject'
+         'xdg-desktop-portal' 'xdg-desktop-portal-kde' 'ffmpeg')
+optdepends=('spectacle: portal yoksa ekran görüntüsü yedeği'
+            'grim: wlroots ekran görüntüsü yedeği'
+            'ollama: yerel model (127.0.0.1:11434)'
+            'llama.cpp: llama-server yedeği (127.0.0.1:8080)')
+makedepends=()
+options=('!strip' '!debug')
+source=()
+sha256sums=()
+
+_src="${startdir}/.."
+
+build() {
+  cd "$_src"
+  bun install --frozen-lockfile --ignore-scripts   # electron ikilisi indirilmez; sistem electron'u kullanılır
+  bun run build:ui
+  bun run icon
+}
+
+package() {
+  cd "$_src"
+  local dest="$pkgdir/usr/lib/$pkgname"
+  install -dm755 "$dest"
+  cp -r package.json bun.lock packages "$dest/"
+  # geliştirme artıkları ve paket içi electron/node_modules gerekmez: daemon bağımlılıksız, UI derlenmiş
+  rm -rf "$dest"/packages/*/node_modules "$dest/packages/ui/src" "$dest/packages/ui/node_modules" "$dest/packages/daemon/test"
+
+  install -Dm755 /dev/stdin "$pkgdir/usr/bin/$pkgname" <<'EOF'
+#!/bin/sh
+# Yaren Linux Dive başlatıcı — Wayland yerel, GlobalShortcuts portal açık.
+export YAREN_ROOT=/usr/lib/yaren-linux-dive
+exec electron /usr/lib/yaren-linux-dive/packages/desktop \
+  --ozone-platform=wayland --enable-features=GlobalShortcutsPortal "$@"
+EOF
+
+  install -Dm644 packaging/io.yaren.LinuxDive.desktop "$pkgdir/usr/share/applications/io.yaren.LinuxDive.desktop"
+  install -Dm644 packages/desktop/assets/icon.png "$pkgdir/usr/share/icons/hicolor/64x64/apps/io.yaren.LinuxDive.png"
+  install -Dm644 packaging/yaren-daemon.service "$pkgdir/usr/lib/systemd/user/yaren-daemon.service"
+}

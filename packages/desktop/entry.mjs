@@ -1,0 +1,127 @@
+// Yaren Linux Dive — Electron giriş noktası.
+// Daemon'u (Bun) başlatır; Workspace penceresi + Dive HUD (quake) + tray.
+import { app, BrowserWindow, ipcMain } from "electron";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { DAEMON, ensureDaemon, hardenContents, lockNetwork } from "./daemon-boot.mjs";
+import { QuakeHud } from "./quake-mode.mjs";
+import { createTray } from "./tray.mjs";
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const ROOT = process.env.YAREN_ROOT || join(HERE, "..", "..");
+const APP_ID = "io.yaren.LinuxDive";
+
+app.setName("Yaren Linux Dive");
+app.setDesktopName(`${APP_ID}.desktop`); // Wayland app_id + portal kimliği (GlobalShortcuts)
+
+// Düşük RAM (7.6GB): gereksiz Chromium servisleri kapalı, V8 yığını sınırlı.
+app.commandLine.appendSwitch("renderer-process-limit", "2");
+app.commandLine.appendSwitch("disable-features", "Translate,MediaRouter,OptimizationHints,AutofillServerCommunication,SpareRendererForSitePerProcess");
+app.commandLine.appendSwitch("disable-background-networking");
+app.commandLine.appendSwitch("disable-component-update");
+app.commandLine.appendSwitch("disable-domain-reliability");
+app.commandLine.appendSwitch("js-flags", "--max-old-space-size=256");
+// GPU süreci bu donanımda SIGILL ile çöküyor ve RAM yiyor → varsayılan yazılım çizimi. YAREN_GPU=1 ile aç.
+if (process.env.YAREN_GPU !== "1") app.disableHardwareAcceleration();
+
+const toggleHudArg = process.argv.includes("--toggle-hud");
+if (!app.requestSingleInstanceLock({ toggleHud: toggleHudArg })) {
+  app.quit(); // ikinci örnek: istek ana sürece iletildi (KDE özel kısayolu yedeği)
+  process.exit(0);
+}
+
+let daemonChild = null;
+let main = null;
+let hud = null;
+let trayApi = null;
+let hotkey = "Super+Space"; // Alt+Space KRunner ile çakışır
+let quitting = false;
+const preload = join(HERE, "preload.cjs");
+
+function createMain() {
+  main = new BrowserWindow({
+    width: 1500,
+    height: 920,
+    minWidth: 960,
+    minHeight: 600,
+    show: true, // ready-to-show Wayland + yazılım çiziminde güvenilir değil; zemin rengi flaşı önler
+    backgroundColor: "#202020",
+    title: "Yaren Linux Dive",
+    autoHideMenuBar: true,
+    icon: join(HERE, "assets/icon.png"),
+    webPreferences: { preload, contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false },
+  });
+  main.setMenu(null);
+  main.loadURL(`${DAEMON}/`);
+  main.webContents.on("did-fail-load", (_e, code, desc, url) => console.error(`[desktop] yüklenemedi ${url}: ${code} ${desc}`));
+  main.webContents.on("render-process-gone", (_e, d) => console.error(`[desktop] renderer çöktü: ${d.reason}`));
+  main.on("close", (e) => {
+    if (quitting) return;
+    e.preventDefault(); // tray'e küçül; oturumlar daemon'da sürer
+    main.hide();
+  });
+  hardenContents(main.webContents);
+}
+
+function showWorkspace() {
+  hud?.hide();
+  if (!main || main.isDestroyed()) createMain();
+  main.show();
+  main.focus();
+}
+
+function sendHotkeyStatus(s) {
+  for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send("yaren:hotkey-status", s);
+  console.log(`[desktop] kısayol ${s.accel}: ${s.ok ? "tamam" : "BAŞARISIZ"} (${s.via})`);
+  if (!s.ok) console.warn("[desktop] Yedek: Sistem Ayarları → Klavye → Kısayollar → Yeni → Komut: yaren-linux-dive --toggle-hud");
+}
+
+function failWindow(msg) {
+  const w = new BrowserWindow({ width: 560, height: 220, backgroundColor: "#202020", title: "Yaren — daemon yok" });
+  const html = `<body style="background:#202020;color:#ebebeb;font:14px sans-serif;padding:24px">Daemon 127.0.0.1:4096 başlatılamadı: ${msg}<br><br><code style="color:#9a9a9a">bun packages/daemon/src/server.ts</code></body>`;
+  w.loadURL("data:text/html;charset=utf-8," + encodeURIComponent(html));
+}
+
+app.on("second-instance", (_e, argv, _cwd, data) => {
+  if (data?.toggleHud || argv.includes("--toggle-hud")) hud?.toggle();
+  else showWorkspace();
+});
+
+app.whenReady().then(async () => {
+  lockNetwork();
+  const d = await ensureDaemon(ROOT);
+  daemonChild = d.child;
+  if (!d.ok) return failWindow(d.error ?? "bilinmeyen");
+  try {
+    const s = await (await fetch(`${DAEMON}/settings`)).json();
+    if (s.hotkey) hotkey = s.hotkey;
+  } catch {}
+
+  createMain();
+  // HUD penceresi ilk kısayolda tembel oluşturulur (~100MB RAM tasarrufu)
+  hud = new QuakeHud({ url: `${DAEMON}/`, preload, onStatus: sendHotkeyStatus, onCreate: (w) => hardenContents(w.webContents) });
+  hud.register(hotkey);
+  trayApi = createTray({
+    assets: join(HERE, "assets"),
+    onShow: showWorkspace,
+    onHud: () => hud.show(),
+    onQuit: () => app.quit(),
+    hotkey: () => hotkey,
+  });
+  if (toggleHudArg) hud.show();
+});
+
+ipcMain.on("yaren:show-workspace", showWorkspace);
+ipcMain.on("yaren:hide-hud", () => hud?.hide());
+ipcMain.on("yaren:set-hotkey", (_e, accel) => {
+  hotkey = String(accel);
+  hud?.register(hotkey);
+  trayApi?.refresh();
+});
+
+app.on("window-all-closed", () => {}); // tray'de yaşar
+app.on("before-quit", () => {
+  quitting = true;
+  hud?.destroy();
+  daemonChild?.kill("SIGTERM"); // sadece kendi başlattığımız daemon
+});

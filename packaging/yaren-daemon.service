@@ -1,0 +1,20 @@
+# İsteğe bağlı: daemon'u UI'dan bağımsız oturum servisi olarak çalıştır.
+#   systemctl --user enable --now yaren-daemon
+[Unit]
+Description=Yaren Linux Dive daemon (127.0.0.1:4096)
+After=graphical-session.target
+
+[Service]
+ExecStart=/usr/bin/bun /usr/lib/yaren-linux-dive/packages/daemon/src/server.ts
+Environment=YAREN_UI_DIST=/usr/lib/yaren-linux-dive/packages/ui/dist
+Restart=on-failure
+MemoryHigh=300M
+MemoryMax=600M
+# Ağ: sadece loopback
+IPAddressDeny=any
+IPAddressAllow=localhost
+NoNewPrivileges=yes
+PrivateTmp=no
+
+[Install]
+WantedBy=default.target

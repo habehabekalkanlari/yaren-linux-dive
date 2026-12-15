@@ -1,0 +1,129 @@
+import { useEffect, useRef } from "react";
+import { actions } from "../actions";
+import { useStore } from "../store";
+import type { Message } from "../types";
+import { Composer } from "./Composer";
+import { Markdown } from "./Markdown";
+import { PermissionCard } from "./PermissionCard";
+
+const STEP_MARK: Record<string, string> = {
+  screen: "◉",
+  target: "◎",
+  action: "→",
+  dry: "◌",
+  deny: "×",
+  stop: "■",
+  error: "!",
+  goal: "◆",
+  file: "@",
+  skill: "$",
+};
+
+function StepLine({ text, kind }: { text: string; kind: string }) {
+  return (
+    <div className="flex gap-2 items-start text-muted text-[12px] pl-1">
+      <span className="mono w-3 text-center shrink-0">{STEP_MARK[kind] ?? "·"}</span>
+      <span className="whitespace-pre-wrap">{text}</span>
+    </div>
+  );
+}
+
+function Bubble({ m }: { m: Message }) {
+  if (m.role === "step") return <StepLine text={m.content} kind={m.meta?.kind ?? "info"} />;
+  if (m.role === "system")
+    return m.content === "Model yok" ? (
+      <NoModel tried={m.meta?.tried ?? []} />
+    ) : (
+      <div className="text-muted text-[12px] border border-line rounded-md px-3 py-2">{m.content}</div>
+    );
+  if (m.role === "user")
+    return (
+      <div className="self-end max-w-[80%] bg-card border border-line rounded-lg px-3 py-2 whitespace-pre-wrap break-words">{m.content}</div>
+    );
+  return (
+    <div className="max-w-[92%]">
+      <Markdown text={m.content} />
+      {m.meta?.stopped && <div className="text-muted text-[11px] mt-1">— durduruldu</div>}
+      {m.meta?.model && <div className="text-muted text-[11px] mt-1 mono">{m.meta.model}</div>}
+    </div>
+  );
+}
+
+/** Model yokken UYDURMA YOK: sadece durum + denenenler. */
+export function NoModel({ tried }: { tried: string[] }) {
+  return (
+    <div className="card p-4 flex flex-col gap-2 max-w-xl">
+      <div className="font-medium">Model yok</div>
+      <p className="text-muted text-[12px]">
+        Yerel model bulunamadı. Cevap üretilmedi. Ollama (127.0.0.1:11434), LM Studio (:1234) veya llama-server (:8080) başlat.
+      </p>
+      {tried.length > 0 && (
+        <ul className="mono text-muted">
+          {tried.map((t) => (
+            <li key={t}>· {t}</li>
+          ))}
+        </ul>
+      )}
+      <pre className="mono bg-term border border-line rounded-md p-2 text-muted">ollama serve &amp;&amp; ollama pull qwen3:4b</pre>
+      <div>
+        <button className="btn" onClick={() => actions.refreshModels()}>
+          Tekrar dene
+        </button>
+      </div>
+    </div>
+  );
+}
+
+export function Chat() {
+  const messages = useStore((s) => s.messages);
+  const draft = useStore((s) => s.draft);
+  const streaming = useStore((s) => s.streaming);
+  const noModel = useStore((s) => s.noModel);
+  const modelsLoaded = useStore((s) => s.modelsLoaded);
+  const error = useStore((s) => s.error);
+  const activeId = useStore((s) => s.activeId);
+  const pending = useStore((s) => s.pending);
+  const end = useRef<HTMLDivElement>(null);
+  const cards = pending.filter((p) => !p.session_id || p.session_id === activeId);
+
+  useEffect(() => {
+    end.current?.scrollIntoView({ block: "end" });
+  }, [messages.length, draft, cards.length]);
+
+  const lastIsNoModel = messages.at(-1)?.role === "system" && messages.at(-1)?.content === "Model yok";
+
+  return (
+    <section className="flex-1 min-w-0 flex flex-col min-h-0">
+      <div className="flex-1 overflow-y-auto">
+        <div className="max-w-3xl mx-auto px-6 py-6 flex flex-col gap-3">
+          {messages.length === 0 && !streaming && (
+            <div className="text-muted mt-16 text-center flex flex-col gap-1">
+              <div className="text-text text-[15px] font-medium">Ne yapalım?</div>
+              <div>Ekrana bakmak için <span className="mono">/ekran</span>, hedef koymak için <span className="mono">/hedef</span>.</div>
+              <div className="text-[12px]">Fare/klavye varsayılan olarak dry-run — sadece plan gösterilir.</div>
+            </div>
+          )}
+          {messages.map((m) => (
+            <Bubble key={m.id} m={m} />
+          ))}
+          {streaming && draft && (
+            <div className="max-w-[92%]">
+              <Markdown text={draft} />
+            </div>
+          )}
+          {streaming && !draft && <div className="text-muted text-[12px] animate-pulse">Düşünüyor…</div>}
+          {noModel && !lastIsNoModel && modelsLoaded && messages.length === 0 && <NoModel tried={noModel.tried} />}
+          {noModel && !lastIsNoModel && messages.length > 0 && !streaming && <NoModel tried={noModel.tried} />}
+          {error && <div className="text-[12px] text-text border border-line rounded-md px-3 py-2">Hata: {error}</div>}
+          {cards.map((c) => (
+            <PermissionCard key={c.id} card={c} />
+          ))}
+          <div ref={end} />
+        </div>
+      </div>
+      <div className="max-w-3xl w-full mx-auto">
+        <Composer />
+      </div>
+    </section>
+  );
+}

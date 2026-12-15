@@ -1,0 +1,16 @@
+{
+  "name": "@yaren/desktop",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "entry.mjs",
+  "desktopName": "io.yaren.LinuxDive",
+  "productName": "Yaren Linux Dive",
+  "scripts": {
+    "start": "electron . --ozone-platform=wayland --enable-features=GlobalShortcutsPortal",
+    "toggle-hud": "electron . --ozone-platform=wayland --toggle-hud"
+  },
+  "devDependencies": {
+    "electron": "^45.7.0"
+  }
+}

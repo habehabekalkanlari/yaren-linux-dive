@@ -1,10 +1,14 @@
 import { describe, expect, test } from "bun:test";
+import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { cemPlan, type Planner } from "../src/lewm-mini/cem";
 import { IMG_DIM, IMG_SIZE, shiftImage, type RawImages, type ScreenPair } from "../src/lewm-mini/dataset";
 import { DEFAULT_LEWM_CONFIG, LeWM } from "../src/lewm-mini/model";
-import { makeRng, randn } from "../src/lewm-mini/nn";
+import { Linear, makeRng, randn } from "../src/lewm-mini/nn";
 import { SIGReg } from "../src/lewm-mini/sigreg";
-import { trainScreen, trainTomato } from "../src/lewm-mini/tasks";
+import { evaluateScreen, predictRot, trainScreen, trainTomato } from "../src/lewm-mini/tasks";
+import { loadWeights, saveWeights } from "../src/lewm-mini/weights";
 
 /** Testlerde hızlı çalışsın diye küçük yapı (üretim varsayılanı 1.14M — ilk testte doğrulanır). */
 const SMALL = { hidden: 48, latent: 16, actionEmbed: 8, predictorHidden: 48, projHidden: 32, actionDim: 2 };
@@ -152,6 +156,94 @@ describe("LeWM-mini — görev 1: ekran → sonraki kare latent (eğitim + colla
   });
 });
 
+describe("LeWM-mini — ADIM 2: ağırlık kaydet/yükle (JSON)", () => {
+  const flat = (m: LeWM) => m.grads().map((p) => p.w);
+
+  test("10+ adım eğit → kaydet → yeni model → yükle: ağırlıklar birebir aynı, loss kaldığı yerden", () => {
+    const pairs = synthPairs(24);
+    const LAM = 0.05;
+    const opts = { batchSize: 8, lr: 2e-3, sigregWeight: LAM, numProj: 32, seed: 3, model: SMALL, valPairs: pairs };
+    // sıfırdan modelin başlangıç TOPLAM kaybı (pred + λ·sigreg) — kıyas için
+    const fEv = evaluateScreen(new LeWM(SMALL), pairs, { batchSize: 8, sigregWeight: LAM, numProj: 32 });
+    const freshLoss = fEv.predLoss + LAM * fEv.sigregLoss;
+    const totalOf = (ev: { predLoss: number; sigregLoss: number }) => ev.predLoss + LAM * ev.sigregLoss;
+
+    const r1 = trainScreen(pairs, { ...opts, epochs: 4 }); // 4 epoch × 3 batch = 12 adım
+    expect(r1.history.length).toBeGreaterThanOrEqual(10);
+
+    const dir = mkdtempSync(join(tmpdir(), "yaren-lewm-w-"));
+    const wp = join(dir, "weights-screen.json");
+    const s = saveWeights(r1.model, wp);
+    expect(s.ok).toBe(true);
+    expect(s.params).toBe(r1.model.paramCount);
+    expect(existsSync(wp)).toBe(true);
+
+    // yeni model → yükle
+    const m2 = new LeWM(SMALL);
+    const lr = loadWeights(m2, wp);
+    expect(lr.ok).toBe(true);
+    if (!lr.ok) return;
+    expect(lr.params).toBe(s.params);
+
+    // ağırlıklar birebir aynı mı?
+    const a = flat(r1.model);
+    const b = flat(m2);
+    expect(b.length).toBe(a.length);
+    let mismatches = 0;
+    for (let i = 0; i < a.length; i++) {
+      expect(b[i].length).toBe(a[i].length);
+      for (let j = 0; j < a[i].length; j++) if (a[i][j] !== b[i][j]) mismatches++;
+    }
+    expect(mismatches).toBe(0);
+
+    // loss kaldığı yerden: yüklü modelin değerlendirmesi kaydedilenle birebir
+    const evA = evaluateScreen(r1.model, pairs, { batchSize: 8, sigregWeight: 0.05, numProj: 32 });
+    const evB = evaluateScreen(m2, pairs, { batchSize: 8, sigregWeight: 0.05, numProj: 32 });
+    expect(evB.predLoss).toBeCloseTo(evA.predLoss, 10);
+    expect(evB.sigregLoss).toBeCloseTo(evA.sigregLoss, 10);
+    expect(totalOf(evB)).toBeLessThan(freshLoss); // yüklü model eğitilmiş seviyede
+
+    // devam eğitimi (yüklenen modelle): ilk adım kaybı, kaydedilen son kaybın seviyesinden başlar (sıfırdan değil)
+    const lastSaved = r1.history[r1.history.length - 1];
+    const r2 = trainScreen(pairs, { ...opts, epochs: 2, modelObj: m2 });
+    const firstCont = r2.history[0];
+    expect(firstCont.loss).toBeLessThan(lastSaved.loss * 3); // aniden başlangıç kaybına sıçramıyor
+    expect(firstCont.loss).toBeGreaterThan(lastSaved.loss * 0.1);
+    expect(r2.history.length).toBeGreaterThan(0);
+    // devam eden modelin son değerlendirmesi de sıfırdan başlatılmış değil
+    expect(totalOf(evaluateScreen(m2, pairs, { batchSize: 8, sigregWeight: LAM, numProj: 32 }))).toBeLessThan(freshLoss);
+  });
+
+  test("eksik/bozuk/uyumsuz dosyada loadWeights {ok:false}; model değişmez", () => {
+    const dir = mkdtempSync(join(tmpdir(), "yaren-lewm-bad-"));
+    const m = new LeWM(SMALL);
+    const snapshot = flat(m).map((arr) => arr.slice());
+
+    // dosya yok
+    const r1 = loadWeights(m, join(dir, "yok.json"));
+    expect(r1.ok).toBe(false);
+    if (!r1.ok) expect(r1.reason).toBe("dosya yok");
+
+    // bozuk JSON
+    const bad = join(dir, "bozuk.json");
+    writeFileSync(bad, "{ bu json değil");
+    const r2 = loadWeights(m, bad);
+    expect(r2.ok).toBe(false);
+
+    // config uyuşmazlığı: SMALL ağırlığını farklı yapıya yükle
+    const good = join(dir, "iyi.json");
+    saveWeights(m, good);
+    const other = new LeWM({ ...SMALL, latent: 24 });
+    const r3 = loadWeights(other, good);
+    expect(r3.ok).toBe(false);
+    if (!r3.ok) expect(r3.reason).toContain("config uyuşmuyor");
+
+    // hiçbir başarısız yükleme modeli değiştirmedi
+    const after = flat(m);
+    for (let i = 0; i < snapshot.length; i++) expect(Array.from(after[i])).toEqual(Array.from(snapshot[i]));
+  });
+});
+
 describe("LeWM-mini — görev 2: domates 'yarın çürür mü?'", () => {
   function synthTomato(): RawImages {
     const n = 40;
@@ -184,5 +276,20 @@ describe("LeWM-mini — görev 2: domates 'yarın çürür mü?'", () => {
     expect(res.valAcc).toBeGreaterThanOrEqual(0.7);
     expect(res.valBce).toBeLessThan(0.6);
     expect(res.valLatentStd).toBeGreaterThan(0.05);
+  });
+
+  test("domates: encoder + head kaydet/yükle → aynı olasılıklar", () => {
+    const raw = synthTomato();
+    const r = trainTomato(raw, { epochs: 3, batchSize: 8, lr: 3e-3, sigregWeight: 0.05, numProj: 32, seed: 5, model: SMALL });
+    const wp = join(mkdtempSync(join(tmpdir(), "yaren-lewm-tw-")), "weights-tomato.json");
+    const s = saveWeights(r.model, wp, { head: r.head });
+    expect(s.ok).toBe(true);
+    const m2 = new LeWM(SMALL);
+    const h2 = new Linear(SMALL.latent, 1, makeRng(1));
+    const l = loadWeights(m2, wp, { head: h2 });
+    expect(l.ok).toBe(true);
+    for (const idx of [0, 1, 20, 39]) {
+      expect(predictRot(m2, h2, raw, idx)).toBeCloseTo(predictRot(r.model, r.head, raw, idx), 12);
+    }
   });
 });

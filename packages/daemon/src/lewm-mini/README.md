@@ -27,7 +27,9 @@ LeWorldModel ([lucas-maes/le-wm](https://github.com/lucas-maes/le-wm)) mantığ�
 - `cem.ts` — CEM planlayıcı (`rolloutCost`, `cemPlan`)
 - `dataset.ts` — hazır veri seti okuyucu (`<ad>.bin` ham 32×32 RGB), ekran kaydırma çiftleri, batch paketleme
 - `tasks.ts` — Görev 1 `trainScreen` (+ `evaluateScreen`, `planDemo`), Görev 2 `trainTomato` + `predictRot`
-- `cli.ts` — komut satırı: `screen`, `tomato`
+- `weights.ts` — `saveWeights` / `loadWeights`: JSON float dizileri; `weights-screen.json` / `weights-tomato.json`
+  (atomik yazma; eksik/bozuk/uyumsuz dosyada `{ok:false, reason}` döner, model değişmez)
+- `cli.ts` — komut satırı: `screen`, `tomato` (`--save`, `--load`, `--weights PATH`)
 - `fetch-data.py` — hazır veri setlerini indirir → `<veri_dizini>/lewm/*.bin|json`
 
 ## Veri (hazır, elle toplama yok)
@@ -47,9 +49,16 @@ LeWorldModel ([lucas-maes/le-wm](https://github.com/lucas-maes/le-wm)) mantığ�
 bun run lewm:data                                   # veri indir (bir kez)
 bun run lewm -- screen                              # Görev 1 eğitimi + doğrulama + CEM plan demosu
 bun run lewm -- tomato                              # Görev 2 eğitimi + doğrulama
-# seçenekler: --data DIR --epochs 6 --batch 16 --lr 0.002 --lambda 0.05 --num-proj 128
-bun test packages/daemon/test/lewm-mini.test.ts     # 5 birim/entegrasyon testi
+bun run lewm -- screen --save                       # eğit + ağırlıkları kaydet (weights-screen.json)
+bun run lewm -- screen --load --save --epochs 10    # varsa ağırlıkları yükle, kaldığı yerden devam et
+bun run lewm -- tomato --load --save                # domates için: weights-tomato.json (encoder + head)
+# seçenekler: --data DIR --epochs 6 --batch 16 --lr 0.002 --lambda 0.05 --num-proj 128 --weights PATH
+bun test packages/daemon/test/lewm-mini.test.ts     # birim/entegrasyon testleri
 ```
+Ağırlık dosyaları: `~/.local/share/yaren-linux-dive/lewm/weights-screen.json` (~23 MB, 1.14M parametre, JSON float
+dizileri) ve `weights-tomato.json`. `--load` dosya yoksa/bozuksa "ağırlık yüklenemedi (…)" yazıp sıfırdan başlar.
+Not: optimizer (Adam) durumu kaydedilmez — devam ederken Adam momentleri sıfırdan başlar; ağırlıklar ve dolayısıyla
+tahmin/loss seviyesi korunur.
 
 ## Ölçülen sonuçlar (bu makine: i5, CPU) — ne kanıtlar, ne kanıtlamaz
 
@@ -67,13 +76,22 @@ bun test packages/daemon/test/lewm-mini.test.ts     # 5 birim/entegrasyon testi
     19.30 → 16.55; 12 epoch sonunda plan (2,−8), maliyet 5.12 → 4.97. Yani model dinamiği henüz öğrenmedi;
     CEM de doğru eylemi çıkaramıyor. "Öğrendi" diye yazılmaz.
 - **SIGReg gradyanı** sonlu farkla doğrulandı (birim test).
-- **Testler:** 5 birim/entegrasyon testi yeşil (parametre, SIGReg, CEM oyuncak, sentetik eğitim, sentetik domates);
+- **Ağırlık kaydet/yükle (ADIM 2):** 12 adım eğit → kaydet → yeni model → yükle: tüm tensörler **birebir aynı**
+  (0 fark), değerlendirme kaybı aynı (pred ve sigreg, 1e-10 hassasiyetle), yüklenen modelle devam eğitimi kaydedilen
+  kayıp seviyesinden başlıyor (sıfırdan başlangıç kaybına sıçramıyor). Eksik/bozuk/config-uyumsuz dosyada yükleme
+  reddedilir, model değişmez. CLI demosu (gerçek veri, `--num-proj 64`, 1 epoch = 15 adım):
+  `--save` → 23.0 MB dosya; ardından `--load --save` → "ağırlık yüklendi (1,137,536 parametre) → kaldığı yerden devam",
+  eğitim kaybı taze başlangıçta 0.632 iken bu kez **0.428**'den başladı; doğrulama pred 0.219 → 0.132.
+  (Bu yalnızca ağırlıkların korunduğunu kanıtlar; **dinamik hâlâ öğrenilmedi** — CEM planı yine yanlış.)
+- **Testler:** 8 birim/entegrasyon testi yeşil (parametre, SIGReg, CEM oyuncak, sentetik eğitim, sentetik domates,
+  ağırlık kaydet/yükle ×2, domates head kaydet/yükle);
   bu testler **sentetik/küçük veriyle sınamadır — öğrenilmiş dünya modeli kanıtı değildir.**
 
 ## Sınırlar / notlar
 
-- **İskelet kuruldu, dinamik henüz öğrenilmedi.** Sıradaki işler: ağırlık kaydet/yükle, dikkat dağıtıcılı eğitim,
-  görülmemiş kaydırma (unseen shift) testi.
-- Eğitim sonrası ağırlıklar diske yazılmıyor (CLI her çalıştırmada sıfırdan eğitir).
+- **İskelet kuruldu, dinamik henüz öğrenilmedi.** Sıradaki işler: dikkat dağıtıcılı eğitim (ADIM 3), görülmemiş
+  kaydırma (unseen shift) testi (ADIM 4).
+- Ağırlıklar `--save` ile JSON kaydedilir, `--load` ile yüklenir. Optimizer (Adam) durumu kaydedilmez; devam
+  eğitiminde Adam momentleri sıfırdan başlar.
 - Görüntüler MLP encoder'a ham piksel olarak girer (CNN/ViT yok); 32×32'de CPU'da hızlı kalsın diye.
 - Veri setleri indirilmiş hâlde tutulur (repo'ya girmez, `~/.local/share/yaren-linux-dive/lewm`).

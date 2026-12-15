@@ -30,6 +30,8 @@
   Yaren'in daemon API'sine/mevcut davranışına dokunmaz.
   DÜRÜST DURUM: iskelet kuruldu, **dinamik henüz öğrenilmedi** — CEM ekran görevinde hedef eylemi bulamıyor;
   domates görevi sınıflandırma proxy'sidir (gelecek tahmini değil). Bunu "öğrendi" diye yazma.
+  Ağırlıklar: `weights.ts` save/load (JSON float dizileri) → `<veri>/lewm/weights-screen.json` ve `weights-tomato.json`;
+  CLI `--save` / `--load` (+ `--weights PATH`). Adam durumu kaydedilmez; `--load` yoksa/bozuksa sıfırdan başlar.
 - Parmak şıklatma (snap-detector.ts / snap.ts): ayar `snapEnabled` VARSAYILAN KAPALI. Açıksa mikrofon dinlenir
   (PipeWire `parec` → ALSA `arecord`); kaynak yok/açılamaz/veri gelmezse ÇÖKMEZ: "Mikrofon bulunamadı" + 5 sn'de bir retry.
   Algılama: 16 kHz mono s16le, 25 ms pencere; tepe ≥ 4000 ve ≥ taban medyan × 6 → şıklatma; 900 ms cooldown (tek tetik).

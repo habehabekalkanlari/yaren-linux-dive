@@ -10,7 +10,10 @@
  */
 import { join } from "node:path";
 import { buildScreenPairs, loadRawImages } from "./dataset";
+import { LeWM } from "./model";
+import { Linear, makeRng } from "./nn";
 import { planDemo, predictRot, splitIndices, trainScreen, trainTomato } from "./tasks";
+import { loadWeights, saveWeights } from "./weights";
 
 const args = process.argv.slice(2);
 const cmd = args[0] ?? "screen";
@@ -18,6 +21,7 @@ const arg = (name: string): string | undefined => {
   const i = args.indexOf(`--${name}`);
   return i >= 0 && i + 1 < args.length ? args[i + 1] : undefined;
 };
+const flag = (name: string): boolean => args.includes(`--${name}`);
 const dataDir = arg("data") ?? join(process.env.YAREN_DATA_DIR ?? join(process.env.HOME ?? ".", ".local/share/yaren-linux-dive"), "lewm");
 const epochs = Number(arg("epochs") ?? 6);
 const batchSize = Number(arg("batch") ?? 16);
@@ -33,6 +37,21 @@ if (cmd === "screen") {
   const valPairs = buildScreenPairs(raw, { indices: val, perImage: 3, maxShift: 2, seed: 12 });
   console.log(`[lewm-mini] görev 1: ekran → sonraki kare latent | ${raw.n} görüntü (${train.length} eğitim, ${val.length} doğrulama) | ${trainPairs.length} eğitim çifti`);
   console.log(`[lewm-mini] veri: ${dataDir} (${raw.meta.source})`);
+  // --save / --load: ağırlık dosyası (varsayılan <veri>/lewm/weights-screen.json)
+  const wPath = arg("weights") ?? join(dataDir, "weights-screen.json");
+  const wantLoad = flag("load");
+  const wantSave = flag("save");
+  let loaded: LeWM | undefined;
+  if (wantLoad) {
+    const m = new LeWM();
+    const r = loadWeights(m, wPath);
+    if (r.ok) {
+      loaded = m;
+      console.log(`[lewm-mini] ağırlık yüklendi: ${wPath} (${r.params.toLocaleString("en-US")} parametre${r.savedAt ? `, ${r.savedAt}` : ""}) → kaldığı yerden devam`);
+    } else {
+      console.log(`[lewm-mini] ağırlık yüklenemedi (${r.reason}): ${wPath} → sıfırdan başlanıyor`);
+    }
+  }
   const t0 = Date.now();
   const res = trainScreen(trainPairs, {
     epochs,
@@ -42,6 +61,7 @@ if (cmd === "screen") {
     numProj,
     seed: 7,
     valPairs,
+    modelObj: loaded,
     onLog: (l) => {
       if (l.step === 1 || l.step % 5 === 0) {
         console.log(
@@ -50,15 +70,23 @@ if (cmd === "screen") {
       }
     },
   });
+  if (wantSave) {
+    const s = saveWeights(res.model, wPath);
+    console.log(`[lewm-mini] ağırlıklar kaydedildi: ${s.path} (${s.params.toLocaleString("en-US")} parametre, ${(s.bytes / 1048576).toFixed(1)} MB)`);
+  }
   const first = res.history[0];
   const last = res.history[res.history.length - 1];
   console.log(`[lewm-mini] parametre: ${res.paramCount.toLocaleString("en-US")} (hedef 1–3M, LeWM tam sürüm ~15M)`);
   console.log(`[lewm-mini] eğitim: ${res.history.length} adım, ${((Date.now() - t0) / 1000).toFixed(1)} sn`);
-  console.log(`[lewm-mini] eğitim kaybı: ${f(first.loss)} → ${f(last.loss)} (pred ${f(first.predLoss)} → ${f(last.predLoss)})`);
+  if (first && last) {
+    console.log(`[lewm-mini] eğitim kaybı: ${f(first.loss)} → ${f(last.loss)} (pred ${f(first.predLoss)} → ${f(last.predLoss)})`);
+  } else {
+    console.log("[lewm-mini] eğitim adımı yok (epochs=0) — yalnızca değerlendirme");
+  }
   console.log(`[lewm-mini] doğrulama: pred ${f(res.valPredLoss)}, sigreg ${f(res.valSigregLoss)}, latentStd ${f(res.valLatentStd, 3)}, aktif boyut ${f(res.valActiveDims, 1)}/${res.model.cfg.latent}`);
-  const lossDown = last.loss < first.loss;
+  const lossDown = first && last ? last.loss < first.loss : false;
   const collapsed = res.valLatentStd < 0.15 || res.valActiveDims < res.model.cfg.latent * 0.25;
-  console.log(`[lewm-mini] kontrol: loss düştü=${lossDown} | collapse=${collapsed ? "EVET" : "hayır"}`);
+  console.log(`[lewm-mini] kontrol: loss düştü=${first && last ? lossDown : "—"} | collapse=${collapsed ? "EVET" : "hayır"}`);
 
   // CEM planlama demosu: bir doğrulama karesinden hedef kareye eylem planla
   if (val.length) {
@@ -73,6 +101,24 @@ if (cmd === "screen") {
   const raw = loadRawImages(dataDir, "tomato");
   console.log(`[lewm-mini] görev 2: domates "yarın çürür mü?" | ${raw.n} görüntü (FreshTomato/RottenTomato) | veri: ${dataDir}`);
   const t0 = Date.now();
+  // --save / --load: ağırlık dosyası (varsayılan <veri>/lewm/weights-tomato.json; encoder + head)
+  const wPath = arg("weights") ?? join(dataDir, "weights-tomato.json");
+  const wantLoad = flag("load");
+  const wantSave = flag("save");
+  let loadedModel: LeWM | undefined;
+  let loadedHead: Linear | undefined;
+  if (wantLoad) {
+    const m = new LeWM();
+    const h = new Linear(m.cfg.latent, 1, makeRng(8));
+    const r = loadWeights(m, wPath, { head: h });
+    if (r.ok) {
+      loadedModel = m;
+      loadedHead = h;
+      console.log(`[lewm-mini] ağırlık yüklendi: ${wPath} (${r.params.toLocaleString("en-US")} parametre${r.savedAt ? `, ${r.savedAt}` : ""}) → kaldığı yerden devam`);
+    } else {
+      console.log(`[lewm-mini] ağırlık yüklenemedi (${r.reason}): ${wPath} → sıfırdan başlanıyor`);
+    }
+  }
   const res = trainTomato(raw, {
     epochs,
     batchSize,
@@ -80,6 +126,8 @@ if (cmd === "screen") {
     sigregWeight: lam,
     numProj,
     seed: 7,
+    modelObj: loadedModel,
+    headObj: loadedHead,
     onLog: (l) => {
       if (l.step === 1 || l.step % 5 === 0) {
         console.log(
@@ -88,6 +136,10 @@ if (cmd === "screen") {
       }
     },
   });
+  if (wantSave) {
+    const s = saveWeights(res.model, wPath, { head: res.head });
+    console.log(`[lewm-mini] ağırlıklar kaydedildi: ${s.path} (${s.params.toLocaleString("en-US")} parametre, ${(s.bytes / 1048576).toFixed(1)} MB)`);
+  }
   const first = res.history[0];
   const last = res.history[res.history.length - 1];
   console.log(`[lewm-mini] parametre: ${res.paramCount.toLocaleString("en-US")}`);

@@ -47,6 +47,8 @@ export type TrainOpts = {
   onLog?: (l: StepLog) => void;
   /** Görev 1: doğrulama çiftleri (verilmezse eğitim çiftleri değerlendirilir). */
   valPairs?: ScreenPair[];
+  /** Hazır model örneği (ör. `--load` ile ağırlık yüklenmiş model); verilmezse `new LeWM(opts.model)`. */
+  modelObj?: LeWM;
 };
 
 export type ScreenTrainResult = {
@@ -66,7 +68,7 @@ export function trainScreen(pairs: ScreenPair[], opts: TrainOpts = {}): ScreenTr
   const lr = opts.lr ?? 2e-3;
   const lam = opts.sigregWeight ?? 0.05;
   const rng = makeRng(opts.seed ?? 7);
-  const model = new LeWM(opts.model);
+  const model = opts.modelObj ?? new LeWM(opts.model);
   const sigreg = new SIGReg(17, opts.numProj ?? 128, makeRng(99));
   const adam = model.optimizer(lr);
   const history: StepLog[] = [];
@@ -201,7 +203,12 @@ export type TomatoTrainResult = {
   paramCount: number; // encoder (+yardımcılar) + sınıflandırma başlığı
 };
 
-export type TomatoOpts = Omit<TrainOpts, "onLog" | "valPairs"> & { valFrac?: number; onLog?: (l: TomatoStepLog) => void };
+export type TomatoOpts = Omit<TrainOpts, "onLog" | "valPairs"> & {
+  valFrac?: number;
+  onLog?: (l: TomatoStepLog) => void;
+  /** Hazır sınıflandırma başlığı (ör. `--load` ile yüklenmiş); verilmezse sıfırdan üretilir. */
+  headObj?: Linear;
+};
 
 /** Domates görüntüsünden "çürür mü" (rotten) olasılığı (0..1). */
 export function predictRot(model: LeWM, head: Linear, raw: RawImages, index: number): number {
@@ -221,8 +228,8 @@ export function trainTomato(raw: RawImages, opts: TomatoOpts = {}): TomatoTrainR
   const lr = opts.lr ?? 2e-3;
   const lam = opts.sigregWeight ?? 0.05;
   const rng = makeRng(opts.seed ?? 7);
-  const model = new LeWM(opts.model);
-  const head = new Linear(model.cfg.latent, 1, makeRng((opts.seed ?? 7) + 1));
+  const model = opts.modelObj ?? new LeWM(opts.model);
+  const head = opts.headObj ?? new Linear(model.cfg.latent, 1, makeRng((opts.seed ?? 7) + 1));
   const sigreg = new SIGReg(17, opts.numProj ?? 128, makeRng(99));
   const adam = new Adam([...model.grads(), ...head.grads()], lr);
 

@@ -22,6 +22,13 @@
   dry-run başlar, canlı modu AÇAMAZ, her eylem izin kartı bekler.
 - Sesli komut: kayıt tarayıcıda (mikrofon izni kullanıcı düğmeye basınca), çeviri daemon'da YEREL whisper.cpp.
   whisper yoksa / mikrofon kapalıysa açıkça söylenir; metin UYDURULMAZ.
+- Parmak şıklatma (snap-detector.ts / snap.ts): ayar `snapEnabled` VARSAYILAN KAPALI. Açıksa mikrofon dinlenir
+  (PipeWire `parec` → ALSA `arecord`); kaynak yok/açılamaz/veri gelmezse ÇÖKMEZ: "Mikrofon bulunamadı" + 5 sn'de bir retry.
+  Algılama: 16 kHz mono s16le, 25 ms pencere; tepe ≥ 4000 ve ≥ taban medyan × 6 → şıklatma; 900 ms cooldown (tek tetik).
+  Yalnız video penceresinde (Chrome/Chromium/VLC/MPV appClass): aynı pencerede 1. şıklatma F11 (ydotool key 87), 2. Esc (key 1).
+  Pencere değişirse durum sıfırlanır. Video değil / pencere okunamaz → "ignored", tuş YOK.
+  DRY-RUN: sadece plan (`Parmak şıklatma → F11 (...)`) + audit; CANLI: gerçek `ydotool key`. `POST /snap/test` sahte PCM
+  ile aynı yolu çalıştırır (`{silence:true}` negatif). Test kancaları: `YAREN_WINDOW_FAKE`, `YAREN_MIC_CMD`, `YAREN_SNAP_MIC=0`.
 - Veri dizini (~/.local/share/yaren-linux-dive: .env, dive.db, audit.log) ajan yazmalarına ve okumalarına kapalıdır.
 - Terminal: Ctrl+C = \x03 (SIGINT), Ctrl+L = \x0c + term.clear(); yapıştırma xterm'e gitmeden önce önizlenir.
 - Context-sniffer (tek çağrı, sıcak yol <30ms): aktif pencere (KWin betiği `workspace.windowActivated` → journal watcher'ı,

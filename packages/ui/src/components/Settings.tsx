@@ -29,11 +29,20 @@ export function Settings() {
     window.yaren?.onHotkeyStatus((s) => setHkStatus(s.ok ? `${s.accel} etkin (${s.via})` : `${s.accel} kaydedilemedi (${s.via})`));
   }, []);
   const [voice, setVoice] = useState<{ ok: boolean; reason?: string; hint?: string; model?: string } | null>(null);
+  const [snap, setSnap] = useState<{ enabled: boolean; live: boolean; mic: { available: boolean; source: string | null; reason: string } } | null>(null);
   useEffect(() => {
     if (!open) return;
     api<Health>("/health").then(setHealth).catch(() => setHealth(null));
     api<{ ok: boolean; reason?: string; hint?: string; model?: string }>("/voice/status").then(setVoice).catch(() => setVoice(null));
+    api<{ enabled: boolean; live: boolean; mic: { available: boolean; source: string | null; reason: string } }>("/snap/status")
+      .then(setSnap)
+      .catch(() => setSnap(null));
   }, [open]);
+  const toggleSnap = async (on: boolean) => {
+    await api("/settings", { body: { snapEnabled: on } }).catch(() => {});
+    const st = await api<{ enabled: boolean; live: boolean; mic: { available: boolean; source: string | null; reason: string } }>("/snap/status").catch(() => null);
+    if (st) setSnap(st);
+  };
   useEffect(() => {
     const onOpen = () => setOpen(true); // "Model yok" butonu → Ayarlar > Model
     window.addEventListener("yaren:open-settings", onOpen);
@@ -74,6 +83,20 @@ export function Settings() {
             <div className="flex flex-col gap-1.5">
               <span className="label">Zamanlanmış görevler</span>
               <ScheduleSettings />
+            </div>
+
+            <div className="flex flex-col gap-1.5">
+              <span className="label">Parmak şıklatma ile tam ekran</span>
+              <label className="flex items-center gap-2 text-[12px] cursor-pointer">
+                <input type="checkbox" checked={snap?.enabled === true} onChange={(e) => toggleSnap(e.target.checked)} />
+                <span className={snap?.enabled ? "text-text" : "text-muted"}>{snap?.enabled ? "Açık" : "Kapalı (varsayılan)"}</span>
+              </label>
+              <span className="text-muted text-[12px]">
+                Video penceresinde (Chrome / VLC / MPV): ilk şıklatma F11, ikincisi Esc. Dry-run'da sadece plan gösterilir; CANLI modda gerçek tuş gider.
+              </span>
+              <span className={`mono ${snap?.mic.available ? "text-text" : "text-muted"}`}>
+                {snap ? (snap.enabled ? snap.mic.reason : "mikrofon dinlenmiyor (kapalı)") : "…"}
+              </span>
             </div>
 
             <div className="flex flex-col gap-1.5">

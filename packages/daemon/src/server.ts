@@ -25,6 +25,7 @@ import { MultiRuns } from "./multirun";
 import { Scheduler } from "./scheduler";
 import { stripWakeWord, transcribe, voiceStatus } from "./voice";
 import { pty } from "./pty-manager";
+import { SnapFeature } from "./snap";
 
 const VERSION = "0.1.0";
 const db = openDb();
@@ -152,8 +153,11 @@ function guard(req: Request): Response | null {
 }
 
 /* ---------- ayarlar ---------- */
-const DEFAULT_SETTINGS = { hotkey: "Super+Space", captureMaxEdge: 1280 };
+const DEFAULT_SETTINGS = { hotkey: "Super+Space", captureMaxEdge: 1280, snapEnabled: false };
 const settings = () => ({ ...DEFAULT_SETTINGS, ...getSetting<Record<string, unknown>>(db, "app", {}) });
+
+/** Parmak şıklatma: ayar açıksa mikrofon dinlenir; varsayılan KAPALI. */
+const snap = new SnapFeature({ sec, enabled: () => settings().snapEnabled === true });
 
 export type Route = (req: Request, url: URL, params: string[]) => Promise<Response> | Response;
 const routes: [string, RegExp, Route][] = [];
@@ -496,9 +500,22 @@ on("POST", "/settings", async (req) => {
   const next = { ...settings() };
   if (typeof b.hotkey === "string" && /^[A-Za-z0-9+ ]{3,40}$/.test(b.hotkey)) next.hotkey = b.hotkey;
   if (typeof b.captureMaxEdge === "number") next.captureMaxEdge = Math.max(640, Math.min(2880, b.captureMaxEdge));
+  if (typeof b.snapEnabled === "boolean") next.snapEnabled = b.snapEnabled;
   setSetting(db, "app", next);
+  if (typeof b.snapEnabled === "boolean") snap.applySetting(next.snapEnabled === true);
   broadcast("settings", next);
   return json(next);
+});
+
+/* ---- parmak şıklatma (snap) ---- */
+on("GET", "/snap/status", () => json(snap.status()));
+on("POST", "/snap/test", async (req) => {
+  let b: any = {};
+  try {
+    b = await body(req);
+  } catch {}
+  const r = await snap.simulate({ silence: b?.silence === true });
+  return json(r, r.status === "ignored" ? 409 : r.status === "error" ? 500 : 200);
 });
 
 /* ---------- statik UI ---------- */

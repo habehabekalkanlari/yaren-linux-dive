@@ -522,6 +522,21 @@ export async function execInput(plans: InputPlan[], opts: { signal?: AbortSignal
   }
 }
 
+/* ------------------------------ Tek tuş gönderimi (ydotool key) ------------------------------ */
+
+/** Linux evdev tuş kodları: F11 = 87, Esc = 1. */
+export const KEY_CODES = { F11: 87, Esc: 1 } as const;
+export type KeyName = keyof typeof KEY_CODES;
+
+/** Tek tuş bas-gönder-bırak (ydotool key <code>:1 <code>:0). ydotool yoksa hata fırlatır; uydurma yok. */
+export async function sendKey(name: KeyName): Promise<void> {
+  const st = await ydotoolStatus();
+  if (!st.ok) throw new Error(`${st.reason}. Çözüm: 'systemctl --user enable --now ydotool' ya da 'ydotoold &'`);
+  const code = KEY_CODES[name];
+  const r = await run([YDOTOOL_BIN, "key", `${code}:1`, `${code}:0`], { timeoutMs: 5000, env: { YDOTOOL_SOCKET: st.socket } });
+  if (r.code !== 0) throw new Error(`ydotool hata (${r.code}): ${r.stderr.slice(0, 200)}`);
+}
+
 /* ------------------------------ Aktif pencere ------------------------------ */
 
 export type ActiveWindow = { ok: true; title: string; app: string; pid: number; source: string } | { ok: false; error: string };
@@ -542,6 +557,15 @@ let lastForeign: { v: ActiveWindow & { ok: true }; at: number } | null = null;
  * kaynakta "son" olarak işaretlenir. Hiç görülmediyse tahmin yok: "Pencere okunamadı".
  */
 export async function activeWindow(): Promise<ActiveWindow> {
+  // Test kancası: YAREN_WINDOW_FAKE = '{"title":"...","app":"vlc","pid":123}' ya da "none" (okunamadı)
+  const fake = process.env.YAREN_WINDOW_FAKE;
+  if (fake) {
+    if (fake === "none") return { ok: false, error: "Pencere okunamadı (test)" };
+    try {
+      const w = JSON.parse(fake);
+      return { ok: true, title: String(w.title ?? ""), app: String(w.app ?? ""), pid: Number(w.pid ?? 0), source: "fake" };
+    } catch {}
+  }
   if (awCache && Date.now() - awCache.at < 1500) return awCache.v;
   const raw = await readActiveWindow();
   let v: ActiveWindow = raw;

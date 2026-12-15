@@ -1,4 +1,6 @@
 # Yaren Linux Dive
+<img width="1873" height="1216" alt="Screenshot_20261215_174713" src="https://github.com/user-attachments/assets/f9ef8e6e-ebda-40b3-9fce-ee806edde538" />
+
 
 OpenChamber esinli, %100 yerel, offline-first Linux masaüstü AI ajanı.
 Bulut yok. Hesap yok. Senkron yok. Trafik sadece 127.0.0.1:4096

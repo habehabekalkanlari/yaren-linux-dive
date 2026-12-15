@@ -41,6 +41,8 @@ export default function TerminalPane() {
     let ws: WebSocket | null = null;
     let id: string | null = null;
     let disposed = false;
+    let retry = 0;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
     const send = (d: string) => {
       if (ws?.readyState === 1) ws.send(d);
     };
@@ -74,21 +76,50 @@ export default function TerminalPane() {
     const el = host.current;
     el.addEventListener("paste", onPaste, true);
 
-    (async () => {
+    const scheduleReconnect = (why: string) => {
+      if (disposed) return;
+      setStatus(why);
+      const delay = Math.min(2000, 400 * 2 ** Math.min(retry++, 3)); // 400 → 800 → 1600 → 2000ms
+      if (retryTimer) clearTimeout(retryTimer);
+      retryTimer = setTimeout(() => {
+        retryTimer = null;
+        void connect();
+      }, delay);
+    };
+
+    // Daemon restart / kabuk çıkışı: eski oturum temiz kapanır, yeni PTY ile bağlanılır (donma yok)
+    async function connect() {
+      if (disposed) return;
       try {
         const r = await api<{ id: string; cwd: string }>("/terminal/create", { body: { cwd, cols: term.cols, rows: term.rows } });
         if (disposed) return void api(`/terminal/${r.id}`, { method: "DELETE" }).catch(() => {});
         id = r.id;
-        ws = new WebSocket(`${WS_BASE}/terminal/${r.id}`);
-        ws.binaryType = "arraybuffer";
-        ws.onopen = () => (setStatus(r.cwd), sendSize());
-        ws.onmessage = (e) => term.write(typeof e.data === "string" ? e.data : new Uint8Array(e.data));
-        ws.onclose = () => setStatus("oturum kapandı");
-        term.onData(send);
+        const socket = new WebSocket(`${WS_BASE}/terminal/${r.id}`);
+        ws = socket;
+        socket.binaryType = "arraybuffer";
+        let opened = false;
+        socket.onopen = () => {
+          opened = true;
+          retry = 0;
+          setStatus(r.cwd);
+          sendSize();
+        };
+        socket.onmessage = (e) => term.write(typeof e.data === "string" ? e.data : new Uint8Array(e.data));
+        socket.onclose = () => {
+          if (disposed || ws !== socket) return;
+          ws = null;
+          const oldId = id;
+          id = null;
+          if (oldId) api(`/terminal/${oldId}`, { method: "DELETE" }).catch(() => {});
+          term.write("\r\n\x1b[2m[oturum kapandı — yeniden bağlanıyor…]\x1b[0m\r\n");
+          scheduleReconnect(opened ? "bağlantı koptu — yeniden bağlanıyor…" : "terminal açılamadı — yeniden deneniyor…");
+        };
       } catch (e) {
-        setStatus(`terminal açılamadı: ${(e as Error).message}`);
+        scheduleReconnect(`terminal açılamadı: ${(e as Error).message}`);
       }
-    })();
+    }
+    term.onData(send); // bir kez; yeniden bağlanınca aynı send yeni ws'e yazar
+    void connect();
 
     const ro = new ResizeObserver(() => {
       try {
@@ -100,6 +131,7 @@ export default function TerminalPane() {
 
     return () => {
       disposed = true;
+      if (retryTimer) clearTimeout(retryTimer);
       ro.disconnect();
       el.removeEventListener("paste", onPaste, true);
       ws?.close();

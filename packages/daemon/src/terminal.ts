@@ -85,6 +85,8 @@ export function resizeTerminal(id: string, cols: number, rows: number) {
 export function killTerminal(id: string) {
   const t = terms.get(id);
   if (!t) return;
+  for (const l of [...t.listeners]) l(null); // bağlı WebSocket'ler temiz kapansın (1000)
+  t.listeners.clear();
   try { t.proc.kill(); } catch {}
   try { t.terminal.close(); } catch {}
   terms.delete(id);
@@ -92,4 +94,9 @@ export function killTerminal(id: string) {
 
 export function killAllTerminals() {
   for (const id of [...terms.keys()]) killTerminal(id);
+}
+
+/** Açık PTY oturumlarının özeti (izleme / test). */
+export function listTerminals() {
+  return [...terms.values()].map((t) => ({ id: t.id, cwd: t.cwd, exited: t.exited, listeners: t.listeners.size }));
 }

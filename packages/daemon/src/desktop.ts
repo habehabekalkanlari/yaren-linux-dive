@@ -46,6 +46,16 @@ function geoOf(width: number, height: number, ok: boolean, source: ScreenGeometr
   return { ok, width, height, centerX: Math.floor(width / 2), centerY: Math.floor(height / 2), source };
 }
 
+/**
+ * Mantıksal ekran px → fiziksel ekran px (ydotool mutlak koordinat uzayı).
+ * Her zaman KDE ekran ölçeğiyle çarpılır (bu makinede 1.25): 1152×1.25=1440, 648×1.25=810.
+ * Görüntü küçültme ölçeği (ör. 1280x720) bu çeviriye KARIŞTIRILMAZ.
+ */
+export function logicalToPhysical(x: number, y: number, scale: number): { x: number; y: number } {
+  const s = scale > 0 ? scale : 1;
+  return { x: Math.round(x * s), y: Math.round(y * s) };
+}
+
 /** kscreen-doctor -o çıktısından geometriyi ayıkla. ANSI renk kodları temizlenir; 0,0 olan tercih edilir. */
 export function parseKscreenGeometry(stdout: string): { x: number; y: number; width: number; height: number } | null {
   const clean = stdout.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
@@ -143,6 +153,9 @@ export async function captureScreen(opts: { maxEdge?: number; order?: string[] }
     };
   }
   if (mode === "fail") return { ok: false, error: "Ekran görüntüsü alınamadı", tried: ["fake: kapalı"] };
+  // modele giden görüntü maxEdge'e küçültülür (RAM için, varsayılan 1280). Bu GÖRÜNTÜ ölçeğidir;
+  // ekran ölçeğiyle (KDE 1.25) karıştırılmaz. Görüntü px → mantıksal px agent.mapToScreen'de,
+  // mantıksal → fiziksel (×1.25) runAction'da yapılır. İki oran birbirine karıştırılmaz.
   const maxEdge = Math.max(320, Math.min(opts.maxEdge ?? 1280, 2880));
   const order = opts.order ?? (process.env.YAREN_CAPTURE_ORDER || "portal,spectacle,grim").split(",");
   const tried: string[] = [];
@@ -160,6 +173,7 @@ export async function captureScreen(opts: { maxEdge?: number; order?: string[] }
       let mime: Capture["mime"] = "image/png";
       let data: Uint8Array = png;
       let [ow, oh] = [width, height];
+      // Görüntüyü maxEdge'e küçült (varsayılan 1280x720) — yalnızca RAM/boyut için; koordinat çevirisiyle ilgisi yok
       if (which("ffmpeg")) {
         const jpg = join(tmpdir(), `yaren-shot-${process.pid}-${Date.now()}.jpg`);
         const f = Math.min(1, maxEdge / Math.max(width, height));
@@ -202,7 +216,7 @@ export async function ydotoolStatus(): Promise<{ ok: boolean; reason?: string; s
   return { ok: false, reason: "ydotoold çalışmıyor (bağlantı reddedildi)", socket };
 }
 
-/** Yumuşak fare hareketi: tek ışınlanma yok — 20 adım, her adım ayrı ydotool çağrısı, adımlar arası 15 ms. */
+/** Yumuşak fare hareketi: tek ışınlanma yok — 20 adım, her adım ayrı GÖRELİ ydotool çağrısı, adımlar arası 15 ms. */
 export const SMOOTH_STEPS = 20;
 export const SMOOTH_DELAY_MS = 15;
 
@@ -211,7 +225,11 @@ export type InputPlan =
   | { kind: "click"; button: Button; description: string }
   | { kind: "type"; text: string; description: string };
 
-/** Son bilinen imleç konumu (ydotool ile biz taşıdık). Wayland'da imleç konumu okunamaz. */
+/**
+ * Son bilinen imleç konumu — MANTIKSAL ekran pikseli (2304x1296).
+ * Başlangıç kabulü: ekran merkezi (1152, 648). ydotool artık GÖRELİ çalışır (--absolute KDE Wayland'de bozuk),
+ * bu yüzden hedefe delta = hedef − son konum ile gidilir. Konum KWin'den okunabiliyorsa gerçek değerle düzeltilir.
+ */
 let lastPointer: { x: number; y: number } | null = null;
 export function lastPointerPosition() {
   return lastPointer;
@@ -221,10 +239,10 @@ export function resetPointerPosition() {
   lastPointer = null;
 }
 
-/** x,y: mantıksal ekran pikseli (KDE ölçeklemesi sonrası; 2880x1620 @1.25 → 2304x1296). */
+/** Hedef x,y: FİZİKSEL ekran pikseli (plan gösterimi). Gerçek hareket mantıksal koordinatta, göreli adımlarla yapılır. */
 export function planMouseMove(x: number, y: number): InputPlan {
   const xi = Math.round(x), yi = Math.round(y);
-  return { kind: "move", x: xi, y: yi, description: `Fare → (${xi}, ${yi}) — ${SMOOTH_STEPS} adım × ${SMOOTH_DELAY_MS} ms` };
+  return { kind: "move", x: xi, y: yi, description: `Fare → (${xi}, ${yi}) — göreli, ${SMOOTH_STEPS} adım × ${SMOOTH_DELAY_MS} ms` };
 }
 
 const BUTTON_CODE = { left: "0xC0", right: "0xC1", middle: "0xC2" } as const;
@@ -244,34 +262,256 @@ export function planType(text: string): InputPlan {
 
 /** Planın audit/izin kartı için komut metni. */
 export function inputCommandText(p: InputPlan): string {
-  if (p.kind === "move") return `${YDOTOOL_BIN} mousemove --absolute -x ${p.x} -y ${p.y} (${SMOOTH_STEPS} adım × ${SMOOTH_DELAY_MS} ms)`;
+  if (p.kind === "move")
+    return `${YDOTOOL_BIN} mousemove -x <dx> -y <dy> (göreli; hedef (${p.x}, ${p.y}), ${SMOOTH_STEPS} adım × ${SMOOTH_DELAY_MS} ms)`;
   if (p.kind === "click") return `${YDOTOOL_BIN} click ${BUTTON_CODE[p.button]}`;
   return `${YDOTOOL_BIN} type --key-delay 8 -- ${p.text}`;
 }
 
-/** Başlangıçtan hedefe doğrusal interpolasyonla 20 adımda, her adım ayrı ydotool mousemove ile. */
-async function smoothMove(target: { x: number; y: number }, env: Record<string, string>, from: { x: number; y: number }, signal?: AbortSignal) {
-  for (let i = 1; i <= SMOOTH_STEPS; i++) {
-    if (signal?.aborted) return;
-    const t = i / SMOOTH_STEPS;
-    const x = i === SMOOTH_STEPS ? target.x : Math.round(from.x + (target.x - from.x) * t);
-    const y = i === SMOOTH_STEPS ? target.y : Math.round(from.y + (target.y - from.y) * t);
-    const r = await run([YDOTOOL_BIN, "mousemove", "--absolute", "-x", String(x), "-y", String(y)], { timeoutMs: 5000, env });
-    if (r.code !== 0) throw new Error(`ydotool hata (${r.code}): ${r.stderr.slice(0, 200)}`);
-    if (i < SMOOTH_STEPS) await Bun.sleep(SMOOTH_DELAY_MS);
+/**
+ * Göreli adımlar: from → to vektörünü `steps` eşit parçaya böler (kümülatif yuvarlama ile).
+ * Adımların toplamı TAM olarak (round(to) − round(from)) eder; sürüklenme olmaz.
+ */
+export function relativeSteps(
+  from: { x: number; y: number },
+  to: { x: number; y: number },
+  steps = SMOOTH_STEPS,
+): { dx: number; dy: number }[] {
+  const n = Math.max(1, steps);
+  const dx = Math.round(to.x) - Math.round(from.x);
+  const dy = Math.round(to.y) - Math.round(from.y);
+  const out: { dx: number; dy: number }[] = [];
+  let px = 0;
+  let py = 0;
+  for (let i = 1; i <= n; i++) {
+    const cx = Math.round((dx * i) / n);
+    const cy = Math.round((dy * i) / n);
+    out.push({ dx: cx - px, dy: cy - py });
+    px = cx;
+    py = cy;
   }
-  if (!signal?.aborted) lastPointer = { x: target.x, y: target.y };
+  return out;
 }
 
-export async function execInput(plans: InputPlan[], opts: { signal?: AbortSignal; geometry?: ScreenGeometry } = {}) {
+/**
+ * İmleci göreli (relative) hareketle hedefe götürür: 20 adım × 15 ms, her adım ayrı `ydotool mousemove -x Δ -y Δ`.
+ * `--absolute` ASLA kullanılmaz (KDE Wayland'de bozuk, imleci köşeye atıyor).
+ */
+async function smoothMove(target: { x: number; y: number }, env: Record<string, string>, from: { x: number; y: number }, signal?: AbortSignal) {
+  const tx = Math.round(target.x);
+  const ty = Math.round(target.y);
+  const cur = { x: Math.round(from.x), y: Math.round(from.y) };
+  if (tx === cur.x && ty === cur.y) {
+    lastPointer = cur;
+    return;
+  }
+  const steps = relativeSteps(cur, { x: tx, y: ty });
+  for (let i = 0; i < steps.length; i++) {
+    if (signal?.aborted) break;
+    const s = steps[i];
+    if (s.dx !== 0 || s.dy !== 0) {
+      const r = await run([YDOTOOL_BIN, "mousemove", "-x", String(s.dx), "-y", String(s.dy)], { timeoutMs: 5000, env });
+      if (r.code !== 0) throw new Error(`ydotool hata (${r.code}): ${r.stderr.slice(0, 200)}`);
+      cur.x += s.dx;
+      cur.y += s.dy;
+    }
+    if (i < steps.length - 1) await Bun.sleep(SMOOTH_DELAY_MS);
+  }
+  lastPointer = cur; // gerçek konum bilinemezse en iyi tahmin: taşıdığımız konum
+}
+
+/* ------------------------------ İmleç konumu (KDE: KWin cursorPos) ------------------------------ */
+
+export type CursorPos = { ok: true; x: number; y: number } | { ok: false };
+
+/**
+ * Kalıcı journal aboneliği: KWin betiğinin `print` satırları `journalctl -f -g YAREN_CUR_` ile akar.
+ * Her okumada journalctl başlatmak yavaş/güvenilmezdi (journald gecikmesi ~2.8 sn'ye çıkabiliyordu).
+ */
+let cursorJournal: { proc: ReturnType<typeof Bun.spawn>; ready: Promise<void> } | null = null;
+const cursorWaiters = new Map<string, (line: string) => void>();
+
+function ensureCursorJournal(): Promise<void> {
+  if (cursorJournal) return cursorJournal.ready;
+  // stdbuf -oL: journalctl pipe'a blok tamponla yazıyor (~1.2 sn gecikme); satır tamponu ile ~50 ms
+  const proc = Bun.spawn(["stdbuf", "-oL", "journalctl", "--user", "-f", "-n", "0", "-o", "cat", "--no-pager", "-g", "YAREN_CUR_"], {
+    stdout: "pipe",
+    stderr: "ignore",
+  });
+  const ready = (async () => {
+    (async () => {
+      try {
+        const dec = new TextDecoder();
+        let buf = "";
+        for await (const chunk of proc.stdout as ReadableStream<Uint8Array>) {
+          buf += dec.decode(chunk, { stream: true });
+          let i: number;
+          while ((i = buf.indexOf("\n")) >= 0) {
+            const line = buf.slice(0, i);
+            buf = buf.slice(i + 1);
+            const m = /YAREN_CUR_[a-f0-9]+/.exec(line);
+            if (!m) continue;
+            const w = cursorWaiters.get(m[0]);
+            if (w) {
+              cursorWaiters.delete(m[0]);
+              w(line);
+            }
+          }
+        }
+      } catch {}
+    })();
+    await Bun.sleep(150); // abonelik otursun (ilk satır kaçmasın)
+  })();
+  cursorJournal = { proc, ready };
+  return ready;
+}
+
+/**
+ * KDE Wayland'da imleç konumu global API ile okunamaz. KWin betiğinden `workspace.cursorPos`
+ * (MANTIKSAL piksel) okunur. Okunamazsa { ok:false } — tahmin yürütülmez.
+ * Testler `YAREN_CURSOR_FEEDBACK=0` ile bu okumayı kapatır.
+ */
+export async function readCursorPosition(): Promise<CursorPos> {
+  if (process.env.YAREN_CURSOR_FEEDBACK === "0") return { ok: false };
+  if (process.env.XDG_SESSION_TYPE !== "wayland") return { ok: false };
+  if (!(process.env.XDG_CURRENT_DESKTOP || "").toUpperCase().includes("KDE")) return { ok: false };
+  if (!which("gdbus") || !which("journalctl")) return { ok: false };
+  const token = `YAREN_CUR_${crypto.randomUUID().replace(/-/g, "").slice(0, 12)}`;
+  const name = `yaren-cur-${process.pid}-${token.slice(-8)}`;
+  const file = join(tmpdir(), `${name}.js`);
+  try {
+    await ensureCursorJournal();
+    writeFileSync(
+      file,
+      [
+        "function yarenCurEmit() {",
+        "  var p = workspace.cursorPos;",
+        `  print(${JSON.stringify(token)} + " " + JSON.stringify({ x: p.x, y: p.y }));`,
+        "}",
+        "yarenCurEmit();",
+      ].join("\n") + "\n",
+    );
+    const load = await run(
+      ["gdbus", "call", "--session", "--dest", "org.kde.KWin", "--object-path", "/Scripting", "--method", "org.kde.kwin.Scripting.loadScript", file, name],
+      { timeoutMs: 2500 },
+    );
+    const id = load.stdout.match(/-?\d+/)?.[0];
+    if (load.code !== 0 || !id || id === "-1") return { ok: false };
+    // Satırı, betiği çalıştırmadan ÖNCE bekle (print anında yakalanır)
+    const lineP = new Promise<string | null>((resolve) => {
+      const timer = setTimeout(() => {
+        cursorWaiters.delete(token);
+        resolve(null);
+      }, 2500);
+      cursorWaiters.set(token, (l) => {
+        clearTimeout(timer);
+        resolve(l);
+      });
+    });
+    const r = await run(
+      ["gdbus", "call", "--session", "--dest", "org.kde.KWin", "--object-path", `/Scripting/Script${id}`, "--method", "org.kde.kwin.Script.run"],
+      { timeoutMs: 2500 },
+    );
+    if (r.code !== 0) {
+      cursorWaiters.delete(token);
+      return { ok: false };
+    }
+    const line = await lineP;
+    const m = line && /\{\s*"x"\s*:\s*(-?\d+(?:\.\d+)?)\s*,\s*"y"\s*:\s*(-?\d+(?:\.\d+)?)\s*\}/.exec(line);
+    if (!m) return { ok: false };
+    return { ok: true, x: Math.round(Number(m[1])), y: Math.round(Number(m[2])) };
+  } catch {
+    return { ok: false };
+  } finally {
+    await run(
+      ["gdbus", "call", "--session", "--dest", "org.kde.KWin", "--object-path", "/Scripting", "--method", "org.kde.kwin.Scripting.unloadScript", name],
+      { timeoutMs: 1500 },
+    ).catch(() => {});
+    try {
+      unlinkSync(file);
+    } catch {}
+  }
+}
+
+/** Gerçek imleç hedeften bu kadar (mantıksal px) saparsa düzeltme yapılır. */
+export const CURSOR_TOLERANCE = 3;
+
+/**
+ * Ölçülen "göreli komut → gerçek hareket" kazancı. KDE fare ivmesi (adaptive) yüzünden 1'in üstüne çıkabilir;
+ * ölçüm: hızlı büyük adımlarda ~1.9'a kadar. Küçük komutlarda (|cmd| < 8) ölçüm gürültülü → null (kazanç 1).
+ */
+export function measuredGain(cmd: number, actual: number): number | null {
+  if (Math.abs(cmd) < 8) return null;
+  const g = actual / cmd;
+  if (!Number.isFinite(g) || g <= 0) return null;
+  return Math.min(3, Math.max(0.25, g));
+}
+
+/**
+ * KDE fare ivmesi göreli hareketin mesafesini bozabilir (ölçüm: hızlı adımlar 1.5–1.9× taşırıyor).
+ * Bu yüzden göreli adımlardan sonra gerçek konum KWin'den okunur; kalan fark, ÖLÇÜLEN KAZANCA BÖLÜNEREK
+ * küçük göreli adımlarla kapatılır (kapalı çevrim). Okuma yapılamıyorsa (KDE değil / betik yok) sessizce
+ * dead-reckoning ile yetinilir; uydurma yok.
+ */
+async function correctTo(
+  target: { x: number; y: number },
+  env: Record<string, string>,
+  prev: { x: number; y: number },
+  prevCmd: { x: number; y: number },
+  signal?: AbortSignal,
+) {
+  let cur = prev;
+  let cmd = prevCmd;
+  for (let attempt = 0; attempt < 5; attempt++) {
+    if (signal?.aborted) return;
+    const r = await readCursorPosition();
+    if (!r.ok) return; // gerçek konum okunamıyor: düzeltme yok
+    lastPointer = { x: r.x, y: r.y };
+    const tx = Math.round(target.x);
+    const ty = Math.round(target.y);
+    const ex = tx - r.x;
+    const ey = ty - r.y;
+    if (Math.abs(ex) <= CURSOR_TOLERANCE && Math.abs(ey) <= CURSOR_TOLERANCE) return;
+    // bu turda kumanda ettiğimiz kadar mı gitti? kazancı ölç, kalan farkı ona böl
+    const gx = measuredGain(cmd.x, r.x - cur.x) ?? 1;
+    const gy = measuredGain(cmd.y, r.y - cur.y) ?? 1;
+    const nx = Math.round(ex / gx);
+    const ny = Math.round(ey / gy);
+    if (nx === 0 && ny === 0) return;
+    // düzeltmeyi küçük adımlara böl (ivme devreye girmesin)
+    const n = Math.min(20, Math.max(1, Math.ceil(Math.max(Math.abs(nx), Math.abs(ny)) / 12)));
+    const steps = relativeSteps({ x: 0, y: 0 }, { x: nx, y: ny }, n);
+    for (const s of steps) {
+      if (signal?.aborted) return;
+      if (s.dx === 0 && s.dy === 0) continue;
+      const c = await run([YDOTOOL_BIN, "mousemove", "-x", String(s.dx), "-y", String(s.dy)], { timeoutMs: 5000, env });
+      if (c.code !== 0) throw new Error(`ydotool hata (${c.code}): ${c.stderr.slice(0, 200)}`);
+      await Bun.sleep(20);
+    }
+    cur = { x: r.x, y: r.y };
+    cmd = { x: nx, y: ny };
+  }
+}
+
+export async function execInput(plans: InputPlan[], opts: { signal?: AbortSignal; geometry?: ScreenGeometry; scale?: number } = {}) {
   const st = await ydotoolStatus();
   if (!st.ok) throw new Error(`${st.reason}. Çözüm: 'systemctl --user enable --now ydotool' ya da 'ydotoold &'`);
   const env = { YDOTOOL_SOCKET: st.socket };
   const geo = opts.geometry ?? (await readScreenGeometry());
+  const scale = opts.scale ?? (await screenScale());
+  // Başlangıç kabulü: son konum yoksa mantıksal ekran merkezi (1152, 648)
+  const centerLogical = { x: geo.centerX, y: geo.centerY };
   for (const p of plans) {
     if (p.kind === "move") {
-      // ilk hareket: son bilinen konum yoksa ekranın merkezinden başla (kscreen-doctor'dan okunan geometri)
-      await smoothMove({ x: p.x, y: p.y }, env, lastPointer ?? { x: geo.centerX, y: geo.centerY }, opts.signal);
+      // Plan fiziksel hedefi taşır; gerçek hareket mantıksal uzayda ve GÖRELİ yapılır (hedef = plan / ölçek)
+      const target = { x: Math.round(p.x / (scale > 0 ? scale : 1)), y: Math.round(p.y / (scale > 0 ? scale : 1)) };
+      const real = await readCursorPosition(); // gerçek imleç konumu (varsa) — kullanıcı fareyi oynatmış olabilir
+      if (real.ok) lastPointer = { x: real.x, y: real.y };
+      const from = lastPointer ?? centerLogical;
+      const cmd = { x: target.x - from.x, y: target.y - from.y };
+      await smoothMove(target, env, from, opts.signal);
+      // KDE ivme sapması: gerçek konumla, ölçülen kazancı telafi ederek düzelt (okunamazsa atlanır)
+      if (!opts.signal?.aborted) await correctTo(target, env, from, cmd, opts.signal);
     } else if (p.kind === "click") {
       const r = await run([YDOTOOL_BIN, "click", BUTTON_CODE[p.button]], { timeoutMs: 15_000, env });
       if (r.code !== 0) throw new Error(`ydotool hata (${r.code}): ${r.stderr.slice(0, 200)}`);

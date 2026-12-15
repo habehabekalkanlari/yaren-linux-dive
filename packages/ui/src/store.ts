@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import { parseReasoningMode, type ReasoningMode, type ReasoningState } from "./reasoning";
 import type { ActiveWindow, Ctx, Message, Mode, ModelEntry, PermissionCard, Session } from "./types";
 
 /** Hafif global durum (bağımlılıksız). */
@@ -25,6 +26,8 @@ export type State = {
   error: string | null;
   hotkey: string;
   drawer: "diff" | "terminal" | "mcp" | null;
+  reasoningMode: ReasoningMode; // Low / Med / High (Composer'da seçilir, kalıcı)
+  reasoning: ReasoningState | null; // Akıl Yürütme çekmecesi — sadece bellek (DB'ye yazılmaz, yenilenince gider)
   history: Session[]; // bitmiş görevler (Geçmiş)
   proposalTick: number; // öneri değişince Git Diff yenilenir
   multiTick: number; // çoklu çalıştırma güncellemesi
@@ -52,6 +55,8 @@ let state: State = {
   error: null,
   hotkey: "Super+Space",
   drawer: (localStorage.getItem("yaren.drawer") as State["drawer"]) ?? "diff",
+  reasoningMode: parseReasoningMode(localStorage.getItem("yaren.reasoning")),
+  reasoning: null,
   history: [],
   proposalTick: 0,
   multiTick: 0,

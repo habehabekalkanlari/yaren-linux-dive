@@ -1,4 +1,5 @@
 import { api, postStream, subscribe } from "./api";
+import { nextReasoning, type ReasoningMode } from "./reasoning";
 import { get, set, type State } from "./store";
 import type { ActiveWindow, Message, Mode, ModelEntry, Session } from "./types";
 
@@ -62,7 +63,7 @@ export const actions = {
 
   async open(id: string) {
     localStorage.setItem("yaren.active", id);
-    if (get().activeId !== id) set({ activeId: id, draft: "", ctx: null });
+    if (get().activeId !== id) set({ activeId: id, draft: "", ctx: null, reasoning: null });
     const r = await api<{ session: Session; messages: Message[]; savedDiff: string | null }>(`/sessions/${id}`);
     const steps = r.messages
       .filter((m) => m.role === "step")
@@ -97,16 +98,35 @@ export const actions = {
     streamCtrl = ctrl;
     const isCmd = /^\/(hedef|temizle|yardim|canli)\b/.test(text.trim());
     const optimistic: Message = { id: -Date.now(), session_id: id, role: "user", content: text, meta: null, created_at: Date.now() };
-    set((s) => ({ streaming: true, draft: "", error: null, noModel: null, messages: isCmd ? s.messages : [...s.messages, optimistic] }));
+    set((s) => ({ streaming: true, draft: "", reasoning: null, error: null, noModel: null, messages: isCmd ? s.messages : [...s.messages, optimistic] }));
     try {
-      await postStream("/chat/stream", { session: id, text, capture: opts.capture }, (ev, d) => onChatEvent(id!, ev, d), ctrl.signal);
+      await postStream(
+        "/chat/stream",
+        { session: id, text, capture: opts.capture, reasoning: get().reasoningMode },
+        (ev, d) => onChatEvent(id!, ev, d),
+        ctrl.signal,
+      );
     } catch (e) {
       if (!ctrl.signal.aborted) set({ error: (e as Error).message });
     } finally {
       if (streamCtrl === ctrl) streamCtrl = null;
-      set({ streaming: false, draft: "" });
+      set((s) => ({
+        streaming: false,
+        draft: "",
+        // akış yarıda kaldıysa (Durdur) çekmece "düşünüyor…" olarak kalmasın
+        reasoning:
+          s.reasoning && s.reasoning.streaming
+            ? { ...s.reasoning, streaming: false, ms: s.reasoning.ms ?? Date.now() - s.reasoning.startedAt }
+            : s.reasoning,
+      }));
       if (get().activeId === id) await actions.open(id).catch(() => {}); // kalıcı kayıtla eşitle
     }
+  },
+
+  /** Akıl yürütme modu: Low hızlı cevap, High detaylı düşünme (daemon sistem istemine direktif olarak ekler). */
+  setReasoningMode(mode: ReasoningMode) {
+    localStorage.setItem("yaren.reasoning", mode);
+    set({ reasoningMode: mode });
   },
 
   /** Durdur: yerel bağlantıyı kes + daemon'a stop. Daemon AbortController ile model akışını keser. */
@@ -172,10 +192,12 @@ export const actions = {
 function onChatEvent(id: string, ev: string, d: any) {
   if (get().activeId !== id) return;
   if (ev === "token") set((s) => ({ draft: s.draft + d.text }));
+  // Akıl yürütme yalnızca bellekte: SSE `reasoning`/`reasoning_end` (DB'ye/audit'e girmez)
+  else if (ev === "reasoning" || ev === "reasoning_end" || ev === "done") set((s) => ({ reasoning: nextReasoning(s.reasoning, ev, d) }));
   else if (ev === "context") set({ ctx: d });
   else if (ev === "no_model") set({ noModel: { tried: d.tried ?? [] } });
   else if (ev === "error") set({ error: d.message });
-  else if (ev === "cleared") set({ messages: [], steps: [] });
+  else if (ev === "cleared") set({ messages: [], steps: [], reasoning: null });
 }
 
 function onEvent(ev: string, d: any) {

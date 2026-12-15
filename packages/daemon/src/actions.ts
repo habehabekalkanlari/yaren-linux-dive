@@ -2,10 +2,12 @@ import { audit } from "./audit";
 import {
   execInput,
   inputCommandText,
+  logicalToPhysical,
   planClick,
   planMouseMove,
   planType,
   readScreenGeometry,
+  screenScale,
   type Button,
   type InputPlan,
   type ScreenGeometry,
@@ -16,12 +18,19 @@ import { sandboxExec } from "./sandbox";
 import { commandTouchesDenied, decisionText, isAllowed, type ActionKind, type Security } from "./security";
 
 export type Action =
-  | { action: "mouse_move"; x?: number; y?: number; center?: boolean; target?: string }
-  | { action: "click"; x?: number; y?: number; center?: boolean; button?: Button; target?: string }
+  | { action: "mouse_move"; x?: number; y?: number; center?: boolean; target?: string; coord?: CoordSpace }
+  | { action: "click"; x?: number; y?: number; center?: boolean; button?: Button; target?: string; coord?: CoordSpace }
   | { action: "type"; text: string; target?: string }
   | { action: "exec"; command: string }
   | { action: "file_write"; path: string; content: string }
   | { action: "mcp"; server: string; tool: string; args?: unknown };
+
+/**
+ * Koordinat uzayı — TEK KAYNAK. Model eyleme ne yazdıysa sistem onu uygular, çift çeviri yapmaz:
+ *  - "logical" (VARSAYILAN): x,y MANTIKSAL ekran pikseli (2304x1296). Yalnızca × ekran ölçeği (1.25) → fiziksel.
+ *  - "image": x,y EKRAN GÖRÜNTÜSÜ pikseli (1280x720). Görüntü → mantıksal (× 2304/1280) → fiziksel (×1.25), tek zincir.
+ */
+export type CoordSpace = "logical" | "image";
 
 export type ActionResult = {
   status: "executed" | "dry_run" | "denied" | "error" | "proposed";
@@ -50,12 +59,14 @@ export function validateAction(raw: any): Action | null {
     case "mouse_move":
       // {"action":"mouse_move","center":true} → ekran merkezi (kscreen-doctor -o; okunamazsa 1152,648)
       if (raw.center === true) return { action: "mouse_move", center: true, target: str(raw.target) };
-      return num(raw.x) && num(raw.y) ? { action: "mouse_move", x: raw.x, y: raw.y, target: str(raw.target) } : null;
+      return num(raw.x) && num(raw.y)
+        ? { action: "mouse_move", x: raw.x, y: raw.y, target: str(raw.target), coord: coordSpace(raw.coord) }
+        : null;
     case "click": {
       const button = ["left", "right", "middle"].includes(raw.button) ? raw.button : "left";
       if (raw.center === true) return { action: "click", center: true, button, target: str(raw.target) };
       if ((raw.x !== undefined || raw.y !== undefined) && !(num(raw.x) && num(raw.y))) return null;
-      return { action: "click", x: raw.x, y: raw.y, button, target: str(raw.target) };
+      return { action: "click", x: raw.x, y: raw.y, button, target: str(raw.target), coord: coordSpace(raw.coord) };
     }
     case "type":
       return typeof raw.text === "string" && raw.text.length > 0 && raw.text.length <= 5000 ? { action: "type", text: raw.text, target: str(raw.target) } : null;
@@ -71,6 +82,8 @@ export function validateAction(raw: any): Action | null {
   return null;
 }
 const str = (v: unknown) => (typeof v === "string" ? v.slice(0, 200) : undefined);
+/** Model koordinat uzayını açıkça yazmadıysa MANTIKSAL kabul edilir (tek kaynak; çift çeviri yok). */
+const coordSpace = (v: unknown): CoordSpace => (v === "image" ? "image" : "logical");
 
 function inputPlans(a: Action): InputPlan[] {
   if (a.action === "mouse_move") {
@@ -91,16 +104,31 @@ function inputPlans(a: Action): InputPlan[] {
  *  4) çalıştır → audit.log
  */
 export async function runAction(a: Action, ctx: ActionCtx): Promise<ActionResult> {
-  // 0) Otomatik ekran okuma: her fare eyleminden önce kscreen-doctor -o (okunamazsa 2304x1296 → merkez 1152,648).
-  //    Ekranın merkezine gitmek isteyen eylem (center:true) koordinatını buradan alır; 1920x1080 varsayılmaz.
+  // 0) Otomatik ekran okuma + mantıksal → fiziksel çeviri:
+  //    Geometri kscreen-doctor -o'dan MANTIKSAL gelir (2304x1296, merkez 1152,648).
+  //    ydotool mutlak koordinatı FİZİKSEL piksel ister → HER ZAMAN × ekran ölçeği (bu makinede 1.25:
+  //    1152×1.25=1440, 648×1.25=810). Görüntü küçültme ölçeği (ör. 1280x720) bu çeviriye KARIŞTIRILMAZ.
   let act: Action = a;
   let geo: ScreenGeometry | undefined;
+  let scale = 1;
   if (a.action === "mouse_move" || a.action === "click") {
     geo = await readScreenGeometry();
+    scale = await screenScale();
+    const toPhys = (x: number, y: number) => logicalToPhysical(x, y, scale);
     if (a.center) {
-      act = { ...a, x: geo.centerX, y: geo.centerY, center: undefined };
+      const phys = toPhys(geo.centerX, geo.centerY);
+      act = { ...a, x: phys.x, y: phys.y, center: undefined, coord: undefined };
       ctx.step?.(
-        `Ekran okundu: ${geo.width}x${geo.height} (${geo.source}) → merkez (${geo.centerX}, ${geo.centerY})`,
+        `Ekran okundu: ${geo.width}x${geo.height} mantıksal (${geo.source}) → merkez (${geo.centerX}, ${geo.centerY}) → fiziksel (${phys.x}, ${phys.y}) [ölçek ${scale}]`,
+        "info",
+      );
+    } else if (a.x !== undefined && a.y !== undefined) {
+      // Buraya gelen koordinat HER ZAMAN mantıksaldır (görüntü px ise agent.mapToScreen tek kez çevirmiştir).
+      // Buradaki tek çeviri: mantıksal → fiziksel = × ekran ölçeği (1.25). Görüntü ölçeği burada ASLA kullanılmaz.
+      const phys = toPhys(a.x, a.y);
+      act = { ...a, x: phys.x, y: phys.y, coord: undefined };
+      ctx.step?.(
+        `Koordinat: mantıksal (${a.x}, ${a.y}) → fiziksel (${phys.x}, ${phys.y}) [ölçek ${scale}]`,
         "info",
       );
     } else if (!geo.ok) {
@@ -164,7 +192,7 @@ export async function runAction(a: Action, ctx: ActionCtx): Promise<ActionResult
   try {
     let output = "";
     if (plans.length) {
-      await execInput(plans, { signal: ctx.signal, geometry: geo }); // yumuşak fare: 20 adım × 15 ms, adım başı ayrı ydotool
+      await execInput(plans, { signal: ctx.signal, geometry: geo, scale }); // yumuşak fare: 20 adım × 15 ms, adım başı ayrı ydotool
       output = plans.map((p) => p.description).join(" → ");
     } else if (a.action === "exec") {
       const cwd = ctx.cwd ?? process.env.HOME!;

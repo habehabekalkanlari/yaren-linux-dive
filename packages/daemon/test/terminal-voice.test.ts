@@ -43,7 +43,7 @@ describe("Kabul: Zsh terminal — WebSocket + Ctrl+C", () => {
     const t0 = Date.now();
     t.ws.send("\x03"); // Ctrl+C
     t.ws.send("echo SONRA_$((3+3))\r");
-    await t.waitFor("SONRA_6", 5000);
+    await t.waitFor("SONRA_6", 12000);
     expect(Date.now() - t0).toBeLessThan(5000);
     expect(t.out).not.toContain("UYKU_BITTI_4");
     t.ws.close();

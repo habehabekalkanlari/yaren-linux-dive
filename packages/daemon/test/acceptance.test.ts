@@ -76,12 +76,20 @@ describe("Kabul: dry-run ve izin kartı", () => {
     expect(last.komut).toContain("ydotool");
   });
 
-  test("İzin ver → click gerçekten ydotool'a gider", async () => {
+  test("İzin ver → click gerçekten ydotool'a gider (GÖRELİ hareket; --absolute yok)", async () => {
     const clickP = post(d.base, "/input/click", { x: 7, y: 8 });
     await post(d.base, `/permissions/${await waitPending(d.base)}`, { decision: "allow" });
     expect((await (await clickP).json()).status).toBe("executed");
     expect(ydo.realInput().some((c) => c.startsWith("click 0xC0"))).toBe(true);
-    expect(ydo.realInput().some((c) => c === "mousemove --absolute -x 7 -y 8")).toBe(true);
+    // (7,8) mantıksal hedef; başlangıç kabulü merkez (1152,648) → göreli toplam delta (-1145,-640)
+    const rel = ydo
+      .realInput()
+      .map((c) => /^mousemove -x (-?\d+) -y (-?\d+)$/.exec(c))
+      .filter((m): m is RegExpExecArray => !!m);
+    expect(rel).toHaveLength(20);
+    expect(rel.reduce((s, m) => s + Number(m[1]), 0)).toBe(7 - 1152);
+    expect(rel.reduce((s, m) => s + Number(m[2]), 0)).toBe(8 - 648);
+    expect(ydo.calls().some((c) => c.includes("--absolute"))).toBe(false);
     await post(d.base, "/live", { on: false });
   });
 

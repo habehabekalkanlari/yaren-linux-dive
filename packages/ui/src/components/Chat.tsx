@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { Fragment, useEffect, useRef } from "react";
 import { actions } from "../actions";
 import { useStore } from "../store";
 import type { Message } from "../types";
@@ -7,6 +7,7 @@ import { Markdown } from "./Markdown";
 import { openModelSettings } from "./ModelSelect";
 import { PermissionCard } from "./PermissionCard";
 import { MultiRunView } from "./MultiRunView";
+import { ReasoningDrawer } from "./ReasoningDrawer";
 
 const STEP_MARK: Record<string, string> = {
   screen: "◉",
@@ -94,14 +95,24 @@ export function Chat() {
   const error = useStore((s) => s.error);
   const activeId = useStore((s) => s.activeId);
   const pending = useStore((s) => s.pending);
+  const reasoning = useStore((s) => s.reasoning);
   const end = useRef<HTMLDivElement>(null);
   const cards = pending.filter((p) => !p.session_id || p.session_id === activeId);
+  const hasReasoning = !!reasoning && reasoning.text.length > 0;
 
   useEffect(() => {
     end.current?.scrollIntoView({ block: "end" });
-  }, [messages.length, draft, cards.length]);
+  }, [messages.length, draft, cards.length, reasoning?.text.length]);
 
   const lastIsNoModel = messages.at(-1)?.role === "system" && messages.at(-1)?.content === "Model yok";
+  // Akıl yürütme çekmecesi son asistan cevabının hemen üstünde durur (akış sırasında taslağın üstünde)
+  let lastAssistantIdx = -1;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i].role === "assistant") {
+      lastAssistantIdx = i;
+      break;
+    }
+  }
 
   return (
     <section className="flex-1 min-w-0 flex flex-col min-h-0">
@@ -114,15 +125,22 @@ export function Chat() {
               <div className="text-[12px]">Fare/klavye varsayılan olarak dry-run — sadece plan gösterilir.</div>
             </div>
           )}
-          {messages.map((m) => (
-            <Bubble key={m.id} m={m} />
+          {messages.map((m, i) => (
+            <Fragment key={m.id}>
+              {hasReasoning && !streaming && i === lastAssistantIdx && (
+                <ReasoningDrawer key={`r-${reasoning!.startedAt}`} reasoning={reasoning!} />
+              )}
+              <Bubble m={m} />
+            </Fragment>
           ))}
+          {!streaming && hasReasoning && lastAssistantIdx < 0 && <ReasoningDrawer key={`r-${reasoning!.startedAt}`} reasoning={reasoning!} />}
+          {streaming && hasReasoning && <ReasoningDrawer key={`r-${reasoning!.startedAt}`} reasoning={reasoning!} />}
           {streaming && draft && (
             <div className="max-w-[92%]">
               <Markdown text={draft} />
             </div>
           )}
-          {streaming && !draft && <div className="text-muted text-[12px] animate-pulse">Düşünüyor…</div>}
+          {streaming && !draft && !hasReasoning && <div className="text-muted text-[12px] animate-pulse">Düşünüyor…</div>}
           {noModel && !lastIsNoModel && modelsLoaded && messages.length === 0 && <NoModel tried={noModel.tried} />}
           {noModel && !lastIsNoModel && messages.length > 0 && !streaming && <NoModel tried={noModel.tried} />}
           {error && <div className="text-[12px] text-text border border-line rounded-md px-3 py-2">Hata: {error}</div>}

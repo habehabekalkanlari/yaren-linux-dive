@@ -8,10 +8,12 @@ import { MultiRunDialog } from "./MultiRun";
 import { ModelSelect } from "./ModelSelect";
 import { ShieldMenu } from "./ShieldMenu";
 import { PlusMenu, SuggestList, suggestFor, type ComposerMeta, type Suggest } from "./Suggest";
+import { parseReasoningMode, REASONING_HINT, REASONING_LABEL, REASONING_MODES } from "../reasoning";
 
 /** Composer: /komut $beceri #not @dosya, + ekle, kalkan, model, Gönder/Durdur. Enter gönderir, Shift+Enter satır atlar. */
 export function Composer() {
   const streaming = useStore((s) => s.streaming);
+  const reasoningMode = useStore((s) => s.reasoningMode);
   const [text, setText] = useState("");
   const [cursor, setCursor] = useState(0);
   const [capture, setCapture] = useState(false);
@@ -121,6 +123,20 @@ export function Composer() {
             <IconSplit size={15} />
           </button>
           <div className="flex-1" />
+          <select
+            className="bg-transparent text-muted hover:text-text text-[12px] h-8 px-1 rounded-md hover:bg-hover outline-none mono"
+            value={reasoningMode}
+            onChange={(e) => actions.setReasoningMode(parseReasoningMode(e.target.value))}
+            title={`Akıl yürütme modu — ${REASONING_HINT[reasoningMode]}`}
+            aria-label="Akıl yürütme modu"
+            data-testid="reasoning-mode"
+          >
+            {REASONING_MODES.map((m) => (
+              <option key={m} value={m} title={REASONING_HINT[m]}>
+                {REASONING_LABEL[m]}
+              </option>
+            ))}
+          </select>
           <ModelSelect />
           {streaming ? (
             <button className="btn-primary" onClick={() => actions.stop()} title="Durdur (Esc)">

@@ -13,9 +13,17 @@ export function fakeYdotool() {
   writeFileSync(sock, "");
   const calls = () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").filter(Boolean) : []);
   return {
-    // Testte ekran görüntüsü sahte (portal açmasın) ve geometri sabit okunmuş sayılır (kscreen-doctor çağrısı yok).
+    // Testte ekran görüntüsü sahte (portal açmasın), geometri ve ekran ölçeği sabit okunmuş sayılır (kscreen-doctor çağrısı yok).
     // Gerçek kscreen-doctor / gerçek yakalama testleri bu değerleri açıkça ezer.
-    env: { YAREN_YDOTOOL_BIN: bin, YDOTOOL_SOCKET: sock, YAREN_CAPTURE_MODE: "fake", YAREN_SCREEN_GEOMETRY: "2304x1296" },
+    env: {
+      YAREN_YDOTOOL_BIN: bin,
+      YDOTOOL_SOCKET: sock,
+      YAREN_CAPTURE_MODE: "fake",
+      YAREN_SCREEN_GEOMETRY: "2304x1296",
+      YAREN_SCREEN_SCALE: "1.25",
+      // Testlerde KWin cursorPos okuması kapalı: hareket tamamen deterministik (dead-reckoning)
+      YAREN_CURSOR_FEEDBACK: "0",
+    },
     calls,
     /** Durum yoklaması ("mousemove -x 0 -y 0" — göreli sıfır, imleç oynamaz) hariç gerçek girdiler */
     realInput: () => calls().filter((c) => c !== "mousemove -x 0 -y 0"),

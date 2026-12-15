@@ -24,10 +24,35 @@
   whisper yoksa / mikrofon kapalıysa açıkça söylenir; metin UYDURULMAZ.
 - Veri dizini (~/.local/share/yaren-linux-dive: .env, dive.db, audit.log) ajan yazmalarına ve okumalarına kapalıdır.
 - Terminal: Ctrl+C = \x03 (SIGINT), Ctrl+L = \x0c + term.clear(); yapıştırma xterm'e gitmeden önce önizlenir.
+- Context-sniffer (tek çağrı, sıcak yol <30ms): aktif pencere (KWin betiği `workspace.windowActivated` → journal watcher'ı,
+  gdbus+journal), `/proc/<pid>/cwd`, seçili metin (`wl-paste --primary --no-newline`, yoksa ""), git dalı (`.git/HEAD` hızlı okuma)
+  + dirtyFiles (`git status --short`, arka planda önbellekli). Pencere okunamazsa "Pencere okunamadı". Her sohbet / /ekran /
+  Super+Space bağlamı LLM sistem istemine enjekte edilir. GNOME Eval / xdotool / xwininfo / mss yasak.
+- PTY (pty-manager.ts): WS /terminal/:id; kabuk çıkışı ya da DELETE → dinleyicilere null → WS 1000 kapanır; UI yeni
+  `/terminal/create` ile otomatik yeniden bağlanır (daemon restart sonrası taze oturum).
+- Akıl yürütme (reasoning): model `<think>...</think>` ya da sağlayıcı thinking/reasoning_content döndürürse ana cevaptan
+  ayrılır → yalnızca SSE `reasoning`/`reasoning_end` ile UI'daki "Akıl Yürütme - X.Xsn" çekmecesine gider (varsayılan kapalı;
+  JetBrains Mono, bg #202020, 1px #383838, vurgu #ff7b00). DB'ye, audit.log'a, session.json'a YAZILMAZ; sayfa yenilenince gider.
+  Low/Med/High akıl modu Composer'dan seçilir ve `/chat/stream` gövdesinde `reasoning` olarak gider → sistem istemine direktif.
 - Fare: her mouse_move/click öncesi `kscreen-doctor -o` → `Geometry: 0,0 WxH` okunur; merkez (W/2, H/2).
   Okunamazsa 2304x1296 / merkez 1152,648. 1920x1080 VARSAYILMAZ. Merkez hedefi: `{"action":"mouse_move","center":true}`.
+- Koordinat uzayı TEK KAYNAK (`Action.coord`): model eyleme ne yazdıysa sistem onu uygular, ÇİFT ÇEVİRİ YOK.
+  Varsayılan `"logical"`: x,y MANTIKSAL ekran pikseli (2304x1296) → `agent.mapToScreen` ÇARPMAZ →
+  `actions.runAction` yalnızca × ekran ölçeği (1.25) → fiziksel: 1152×1.25 = 1440, 648×1.25 = 810 (asla 2593,1458).
+  Model görüntü pikseli verirse eyleme `"coord":"image"` ekler (0..1280): `mapToScreen` görüntü px → mantıksal
+  (640×2304/1280 = 1152; görüntü oranı 1.8 SADECE burada), sonra runAction ×1.25 = 1440. 1.8 ve 1.25 aynı değere
+  iki kez uygulanmaz. Sistem istemi koordinat kuralını ve ekin nasıl belirtileceğini modele açıkça yazar;
+  adım metni "Hedef bulundu: X (mantıksal 1152, 648)" ya da "(görüntü 640, 360 → mantıksal 1152, 648)" der.
+  Plan fiziksel koordinatı gösterir. API (`/input/mouse_move`, `/input/click`) koordinatı mantıksaldır.
 - Fare hareketi tek ışınlanma değil: başlangıçtan hedefe 20 adım, her adım ayrı `ydotool mousemove`, arada 15 ms.
-  Başlangıç = son bilinen imleç konumu; yoksa ekran merkezi.
+  Başlangıç = son bilinen imleç konumu (mantıksal px); yoksa ekran merkezi (1152,648).
+  ydotool GÖRELİ çalışır: `ydotool mousemove -x Δx -y Δy` (Δ = hedef − son konum; mantıksal px).
+  `--absolute` ASLA kullanılmaz — KDE Wayland'de bozuk, imleci köşeye atıyor.
+- Fare geri bildirimi: KDE fare ivmesi göreli mesafeyi bozar (ölçüm: hızlı büyük adımlar 1.5–1.9× taşırır).
+  Gerçek konum KWin betiğinden `workspace.cursorPos` (read-only, mantıksal px) okunur (kalıcı `journalctl -f` +
+  `stdbuf -oL`); kalan hata ÖLÇÜLEN KAZANCA (gerçek/kumanda) bölünerek küçük göreli adımlarla kapatılır.
+  Okunamazsa dead-reckoning ile yetinilir (uydurma yok). `YAREN_CURSOR_FEEDBACK=0` testlerde kapatır.
+  `workspace.cursorPos` yazılamaz; imleç konumu Wayland'da başka yolla okunamaz/yazılamaz.
 - "Kapat'a bas" gibi ekranda öğe bulmayı isteyen komutlarda koordinat sorulmaz: ekran görüntüsü otomatik alınır,
   düğme bulunur, merkezi hesaplanır, 20 adımlı hareketle tıklanır. Bulunamazsa tahmini tıklama YOK; "bulamadım" denir.
   Ekran görüntüsü yoksa (kullanıcı koordinat vermediyse) click/mouse_move engellenir; model `{"action":"screen"}` ile ekran isteyebilir.

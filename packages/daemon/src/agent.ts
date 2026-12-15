@@ -1,8 +1,10 @@
 import { CONTEXT_WARN_TOKENS } from "./config";
 import { runAction, validateAction, type Action, type ActionResult } from "./actions";
 import { parseComposer, SLASH_COMMANDS } from "./composer";
-import { activeWindow, captureScreen, readScreenGeometry, type Capture, type ScreenGeometry } from "./desktop";
+import { captureScreen, readScreenGeometry, type Capture, type ScreenGeometry } from "./desktop";
+import { formatContextForPrompt, sniffContext, type ContextPayload } from "./context-sniffer";
 import { hasExplicitCoords, needsScreenFor } from "./intent";
+import { parseReasoningMode, REASONING_DIRECTIVE, ThinkSplitter, type ReasoningMode } from "./reasoning";
 import { estimateTokens, NoModelError, resolveModel, streamChat, type ChatMsg } from "./models";
 import type { Security } from "./security";
 import type { Db } from "./db";
@@ -23,15 +25,21 @@ function systemPrompt(o: {
   cwd: string | null;
   skills: string[];
   geometry: ScreenGeometry;
+  sniff: ContextPayload;
+  reasoningMode: ReasoningMode;
 }) {
   return [
     "Sen Yaren'sin: kullanıcının Linux (KDE Plasma, Wayland) masaüstünde çalışan, tamamen yerel bir ajan. Türkçe cevap ver, kısa ve net ol.",
     "Bilmediğin şeyi uydurma. Ekranı görmediysen ekranda ne olduğunu söyleme. Aktif pencere okunamadıysa bunu belirt.",
+    REASONING_DIRECTIVE[o.reasoningMode],
+    "Düşünme adımlarını yazacaksan yalnızca <think>...</think> bloğu içine yaz; asıl cevabın bloğun dışında olsun (arayüz <think> içeriğini ayrı Akıl Yürütme çekmecesinde gösterir).",
     `Hedef: ${o.goal || "(belirlenmedi)"}`,
     `Aktif pencere: ${o.window}`,
+    ...formatContextForPrompt(o.sniff), // context-sniffer payload'ı LLM bağlamına enjekte edilir
     `Ekran: ${o.geometry.width}x${o.geometry.height} mantıksal piksel (${o.geometry.source}). Çözünürlük varsayma; ekranın merkezine gitmek için x/y verme: {"action":"mouse_move","center":true}`,
+    `KOORDİNAT KURALI (tek doğru): x,y MANTIKSAL ekran pikselidir (x 0..${o.geometry.width}, y 0..${o.geometry.height}). Daemon bunu yalnızca bir kez fiziksele çevirir (× ekran ölçeği). Görüntü pikseli (0..${o.cap ? `${o.cap.out_width}` : "1280"}) kullanacaksan eyleme mutlaka "coord":"image" ekle; yoksa koordinat mantıksal sayılır.`,
     o.cap
-      ? `Ekran görüntüsü ekte: ${o.cap.out_width}x${o.cap.out_height} piksel. Koordinatları BU görüntünün pikselleriyle ver; ekran ölçeğini daemon çevirir.`
+      ? `Ekran görüntüsü ekte: ${o.cap.out_width}x${o.cap.out_height} gösterim (yanlızca bakmak için; ekran ${o.geometry.width}x${o.geometry.height}). Öğenin merkezini MANTIKSAL ekran pikseline çevirip ver.`
       : 'Ekran görüntüsü yok. Görmediğin ekrandaki bir öğeye koordinat verme, tıklama. Görüntü gerekiyorsa {"action":"screen"} bloğu yaz; bulamazsan "bulamadım" de.',
     "Kullanıcı \"Kapat'a bas\" gibi bir şey söylerse koordinat isteme: ekran görüntüsündeki düğmeyi bul, merkezini hesapla ve click bloğu ver. Bulamazsan tahmin edip tıklama; click yazma ve \"bulamadım\" de.",
     `Çalışma dizini (worktree): ${o.cwd ?? "yok — dosya yazamazsın"}`,
@@ -40,6 +48,7 @@ function systemPrompt(o: {
     '{"action":"mouse_move","x":120,"y":340,"target":"Kaydet düğmesi"}',
     '{"action":"mouse_move","center":true,"target":"ekran merkezi"}',
     '{"action":"click","x":120,"y":340,"button":"left","target":"Kaydet düğmesi"}',
+    '{"action":"click","x":640,"y":360,"coord":"image","target":"görüntü pikseliyle (yalnızca coord=image ise)"}',
     '{"action":"screen"}',
     '{"action":"type","text":"merhaba"}',
     '{"action":"exec","command":"git status"}',
@@ -71,16 +80,34 @@ export function extractActions(text: string): { actions: Action[]; screens: numb
   return { actions: actions.slice(0, 8), screens, invalid };
 }
 
-/** Görüntü pikseli → ydotool mantıksal piksel (KDE ölçeği hesaba katılır). */
+/**
+ * Koordinat çevirisi — TEK KAYNAK, ÇİFT ÇEVİRİ YOK.
+ * Model eyleme ne verdiyse ona göre TEK çeviri:
+ *  - coord !== "image" (VARSAYILAN): model MANTIKSAL piksel verdi → burada ÇARPMA YOK.
+ *    Fiziksel karşılığı yalnızca runAction'da × ekran ölçeği (1.25) ile bulunur: 1152 → 1440.
+ *  - coord === "image": model GÖRÜNTÜ pikseli verdi (ör. 640,360) → burada görüntü px → mantıksal px
+ *    (640 × 2304/1280 = 1152) ve sonra runAction ×1.25 → 1440. Tek zincir, 1.8 ikinci kez uygulanmaz.
+ * Çıktıdan `coord` alanı atılır: aşağı akış artık her zaman mantıksal koordinatla çalışır.
+ */
 function mapToScreen(a: Action, cap: Capture | null): Action {
-  if (!cap || !("x" in a) || a.x === undefined || a.y === undefined) return a;
-  const fx = cap.width / cap.out_width / cap.scale;
-  const fy = cap.height / cap.out_height / cap.scale;
-  return { ...a, x: Math.round(a.x * fx), y: Math.round(a.y * fy) };
+  if (!("x" in a) || a.x === undefined || a.y === undefined) return a;
+  const { coord, ...rest } = a;
+  if (coord !== "image") return rest; // mantıksal: dokunma (fiziksel = ×1.25, runAction'da)
+  if (!cap) return rest; // "image" uzayı için görüntü yok → mantıksal kabul et; uydurma çeviri yok
+  const s = cap.scale > 0 ? cap.scale : 1;
+  const logicalW = cap.width / s; // 2880 / 1.25 = 2304
+  const logicalH = cap.height / s; // 1620 / 1.25 = 1296
+  const fx = cap.out_width > 0 ? logicalW / cap.out_width : 1; // 2304 / 1280 = 1.8
+  const fy = cap.out_height > 0 ? logicalH / cap.out_height : 1;
+  return { ...rest, x: Math.round(a.x * fx), y: Math.round(a.y * fy) } as Action;
 }
 
+/** Ekran görüntüsü eklendikten sonraki ikinci tur isteği — koordinat kuralı burada da tekrarlanır. */
+const SCREEN_FOLLOWUP =
+  "İşte ekran görüntüsü. Düğmeyi/öğeyi bul, merkezini hesapla ve click bloğu ver. Koordinat MANTIKSAL ekran pikselidir (görüntü pikseli kullanacaksan \"coord\":\"image\" ekle). Bulamazsan click yazma, sadece 'bulamadım' de.";
+
 export type Deps = { sessions: Sessions; sec: Security; broadcast: Emit; db: Db; proposals: Proposals };
-type Req = { session: string; text: string; capture?: boolean; origin?: "voice" | "schedule" | "multi" };
+type Req = { session: string; text: string; capture?: boolean; origin?: "voice" | "schedule" | "multi"; reasoning?: unknown };
 
 export async function runChat(deps: Deps, req: Req, emit: Emit, signal: AbortSignal) {
   const { sessions, sec, broadcast } = deps;
@@ -148,7 +175,7 @@ export async function runChat(deps: Deps, req: Req, emit: Emit, signal: AbortSig
   emit("meta", { provider: chosen.provider.label, model: chosen.model, id: modelName, remote: chosen.provider.remote });
   if (chosen.provider.remote) step(`Uzak sağlayıcı: ${chosen.provider.label} — mesaj bu makineden çıkıyor`, "info");
 
-  await converse({ deps, s, parsed, wantCapture, chosen, modelName, emit, signal, step });
+  await converse({ deps, s, parsed, wantCapture, chosen, modelName, emit, signal, step, reasoningMode: parseReasoningMode(req.reasoning) });
 }
 
 async function converse(o: {
@@ -161,13 +188,14 @@ async function converse(o: {
   emit: Emit;
   signal: AbortSignal;
   step: (text: string, kind?: string) => void;
+  reasoningMode: ReasoningMode;
 }) {
   const { deps, s, parsed, chosen, modelName, emit, signal, step } = o;
   const { sessions, sec } = deps;
 
-  // Bağlam: aktif pencere + ekran geometrisi + ekran görüntüsü
-  const aw = await activeWindow();
-  const windowText = aw.ok ? `${aw.title} [${aw.app}]` : aw.error;
+  // Bağlam: context-sniffer (pencere + cwd + seçili metin + git) + ekran geometrisi + ekran görüntüsü
+  const sniff = await sniffContext();
+  const windowText = sniff.pid > 0 ? `${sniff.windowTitle}${sniff.appClass ? ` [${sniff.appClass}]` : ""}` : sniff.windowTitle;
   const geometry = await readScreenGeometry();
   let cap: Capture | null = null;
   // "Kapat'a bas" gibi ekranda öğe bulmayı gerektiren isteklerde koordinat sorulmaz: önce ekranı al (otomatik).
@@ -198,6 +226,8 @@ async function converse(o: {
     cwd: s.worktree,
     skills: parsed.skills.flatMap((k) => (k.content ? [k.content] : [])),
     geometry,
+    sniff,
+    reasoningMode: o.reasoningMode,
   });
   const history: ChatMsg[] = [];
   let budget = HISTORY_BUDGET - estimateTokens(sys + fileCtx);
@@ -216,17 +246,49 @@ async function converse(o: {
     const est = messages.reduce((n, m) => n + estimateTokens(m.content) + (m.images ? 800 : 0), 0);
     emit("context", { used: est, warn: est > CONTEXT_WARN_TOKENS, limit: CONTEXT_WARN_TOKENS, estimated: true });
     let out = "";
+    // <think>...</think> ve sağlayıcı reasoning alanı ana cevaptan ayrılır: sadece `reasoning` SSE olayıyla UI'a gider.
+    // DB'ye (sessions.addMessage), audit.log'a, sonraki turların bağlamına YAZILMAZ.
+    const splitter = new ThinkSplitter();
+    let reasoningSeen = false;
+    let reasonStartAt: number | null = null;
+    let reasonEndAt: number | null = null;
+    const emitReasoning = (text: string) => {
+      if (!text) return;
+      if (reasonStartAt === null) reasonStartAt = Date.now();
+      reasoningSeen = true;
+      emit("reasoning", { text });
+    };
+    const endReasoning = () => {
+      if (reasoningSeen && reasonEndAt === null) {
+        reasonEndAt = Date.now();
+        emit("reasoning_end", { ms: Math.max(0, reasonEndAt - (reasonStartAt ?? reasonEndAt)) });
+      }
+    };
+    const handleAnswer = (text: string) => {
+      if (!text) return;
+      endReasoning(); // ilk cevap token'ı gelince düşünme süresi biter
+      out += text;
+      emit("token", { text });
+    };
     try {
       for await (const ev of streamChat(chosen.provider, chosen.model, messages, signal)) {
-        if (ev.type === "token") {
-          out += ev.text;
-          emit("token", { text: ev.text });
+        if (ev.type === "reasoning") {
+          emitReasoning(ev.text); // sağlayıcı düşünme alanı (Ollama thinking / reasoning_content)
+        } else if (ev.type === "token") {
+          const parts = splitter.push(ev.text);
+          if (parts.reasoning) emitReasoning(parts.reasoning);
+          if (parts.answer) handleAnswer(parts.answer);
         } else if (ev.type === "usage") {
           const used = ev.prompt + ev.completion;
           emit("context", { used, warn: used > CONTEXT_WARN_TOKENS, limit: CONTEXT_WARN_TOKENS, estimated: false });
         }
       }
+      const tail = splitter.flush();
+      if (tail.reasoning) emitReasoning(tail.reasoning);
+      if (tail.answer) handleAnswer(tail.answer);
+      endReasoning();
     } catch (e) {
+      endReasoning();
       if (!signal.aborted) {
         sessions.addMessage(s.id, "system", `Model hatası: ${(e as Error).message}`);
         emit("error", { message: (e as Error).message });
@@ -267,7 +329,7 @@ async function converse(o: {
           { role: "assistant", content: out },
           {
             role: "user",
-            content: "İşte ekran görüntüsü. Düğmeyi/öğeyi bul, merkezini hesapla ve click bloğu ver. Bulamazsan click yazma, sadece 'bulamadım' de.",
+            content: SCREEN_FOLLOWUP,
             images: [cap.base64],
           },
         );
@@ -289,7 +351,15 @@ async function converse(o: {
         results.push(`${a.action}: denied — ${r.message}`);
         continue;
       }
-      if ("target" in a && a.target) step(`Hedef bulundu: ${a.target}${"x" in a && a.x !== undefined ? ` (${a.x}, ${a.y})` : ""}`, "target");
+      if ("target" in a && a.target) {
+        // Sistem ne aldığını açıkça yazar: model görüntü px mi mantıksal mı verdi → tek çeviri ona göre.
+        let where = "";
+        if ("x" in a && a.x !== undefined) {
+          const wasImage = "coord" in raw && raw.coord === "image" && !!cap && raw.x !== undefined && raw.y !== undefined;
+          where = wasImage ? ` (görüntü ${raw.x}, ${raw.y} → mantıksal ${a.x}, ${a.y})` : ` (mantıksal ${a.x}, ${a.y})`;
+        }
+        step(`Hedef bulundu: ${a.target}${where}`, "target");
+      }
       const r = await runAction(a, { sec, session: s.id, model: modelName, cwd: s.worktree, signal, step, proposals: deps.proposals });
       if (r.status === "proposed") {
         // Öneri kullanıcı kararını bekler; döngü burada durur, model kendi kendine "yazıldı" sanmaz.
@@ -307,7 +377,7 @@ async function converse(o: {
         { role: "assistant", content: out },
         {
           role: "user",
-          content: "İşte ekran görüntüsü. Düğmeyi/öğeyi bul, merkezini hesapla ve click bloğu ver. Bulamazsan click yazma, sadece 'bulamadım' de.",
+          content: SCREEN_FOLLOWUP,
           images: [cap.base64],
         },
       );
@@ -339,18 +409,33 @@ export async function runOnce(
     cwd: o.session.worktree,
     skills: [],
     geometry: await readScreenGeometry(),
+    reasoningMode: "med",
+    sniff: {
+      timestamp: Date.now(),
+      windowTitle: "(çoklu çalıştırma: pencere bağlamı yok)",
+      appClass: "",
+      pid: 0,
+      cwd: o.session.worktree ?? "",
+      selectedText: "",
+    },
   });
   const messages: ChatMsg[] = [
     { role: "system", content: sys + "\nBu bir karşılaştırma çalıştırması: sadece cevabını ve gerekirse file_write eylemlerini ver." },
     { role: "user", content: o.text },
   ];
   let answer = "";
+  const splitter = new ThinkSplitter(); // çoklu çalıştırmada da <think> cevaba karışmaz, gösterilmez
   for await (const ev of streamChat(o.provider, o.model, messages, o.signal)) {
     if (ev.type === "token") {
-      answer += ev.text;
-      o.onToken?.(ev.text);
+      const parts = splitter.push(ev.text);
+      if (parts.answer) {
+        answer += parts.answer;
+        o.onToken?.(parts.answer);
+      }
     }
   }
+  const tail = splitter.flush();
+  if (tail.answer) answer += tail.answer;
   const { actions, screens, invalid } = extractActions(answer);
   const skippedScreens = screens;
   const proposals: { id: string; path: string }[] = [];

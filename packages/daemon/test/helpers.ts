@@ -104,7 +104,7 @@ export const writeAction = (path: string, content: string, note = "Değiştiriyo
   `${note}\n\`\`\`action\n${JSON.stringify({ action: "file_write", path, content })}\n\`\`\``;
 
 /** Ollama'yı taklit eden yerel sahte sunucu. Yavaş akar ki Durdur test edilebilsin. */
-export function fakeOllama(port: number, opts: { reply: string | ((model: string) => string); delayMs?: number; tokens?: number; models?: string[] }) {
+export function fakeOllama(port: number, opts: { reply: string | ((model: string) => string); delayMs?: number; tokens?: number; models?: string[]; chunks?: string[]; thinking?: string }) {
   let aborted = 0;
   let served = 0;
   const bodies: any[] = [];
@@ -120,17 +120,27 @@ export function fakeOllama(port: number, opts: { reply: string | ((model: string
       if (url.pathname === "/api/chat") {
         served++;
         const enc = new TextEncoder();
-        const n = opts.tokens ?? 1;
+        // akış parçaları: sırayla. thinking alanı varsa ilk karede ayrı gelir (Ollama thinking modelleri gibi)
+        const seq: { content?: string; thinking?: string }[] = [];
+        if (opts.thinking) seq.push({ thinking: opts.thinking });
+        if (opts.chunks) for (const c of opts.chunks) seq.push({ content: c });
+        else {
+          const n = opts.tokens ?? 1;
+          for (let k = 0; k < n; k++) seq.push({ content: n === 1 ? String(reply) : `${reply}${k} ` });
+        }
         let i = 0;
         let timer: ReturnType<typeof setInterval>;
         const stream = new ReadableStream({
           start(c) {
             timer = setInterval(() => {
-              if (i < n) {
-                c.enqueue(enc.encode(JSON.stringify({ message: { content: n === 1 ? reply : `${reply}${i} ` }, done: false }) + "\n"));
+              if (i < seq.length) {
+                const f = seq[i];
+                c.enqueue(
+                  enc.encode(JSON.stringify({ message: { content: f.content ?? "", ...(f.thinking ? { thinking: f.thinking } : {}) }, done: false }) + "\n"),
+                );
                 i++;
               } else {
-                c.enqueue(enc.encode(JSON.stringify({ done: true, prompt_eval_count: 100, eval_count: n }) + "\n"));
+                c.enqueue(enc.encode(JSON.stringify({ done: true, prompt_eval_count: 100, eval_count: seq.length }) + "\n"));
                 clearInterval(timer);
                 c.close();
               }

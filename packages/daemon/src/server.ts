@@ -11,6 +11,7 @@ import { listSkills, SLASH_COMMANDS } from "./composer";
 import { ALLOWED_HOSTS, ALLOWED_ORIGINS, AUDIT_PATH, CONTEXT_WARN_TOKENS, DATA_DIR, HOST, PORT, UI_DIST, WORKTREE_ROOT } from "./config";
 import { getSetting, openDb, setSetting } from "./db";
 import { activeWindow, captureScreen, lastPointerPosition, readScreenGeometry, rememberForeignWindow, screenScale, ydotoolStatus } from "./desktop";
+import { sniffContext, startWindowWatcher, stopWindowWatcher } from "./context-sniffer";
 import { status as gitStatus } from "./git";
 import { listAllTools, stopAllMcp } from "./mcp";
 import { describeError, listModels } from "./models";
@@ -23,7 +24,7 @@ import { Proposals } from "./proposals";
 import { MultiRuns } from "./multirun";
 import { Scheduler } from "./scheduler";
 import { stripWakeWord, transcribe, voiceStatus } from "./voice";
-import { attach, createTerminal, getTerminal, killAllTerminals, killTerminal, resizeTerminal, writeTerminal } from "./terminal";
+import { pty } from "./pty-manager";
 
 const VERSION = "0.1.0";
 const db = openDb();
@@ -390,7 +391,7 @@ on("POST", "/chat/stream", async (req) => {
     async (emit) => {
       try {
         const origin = b.origin === "voice" ? "voice" : undefined;
-        await runChat(deps, { session: b.session, text: b.text, capture: !!b.capture, origin }, emit, ctrl.signal);
+        await runChat(deps, { session: b.session, text: b.text, capture: !!b.capture, origin, reasoning: b.reasoning }, emit, ctrl.signal);
       } finally {
         if (sessions.running.get(b.session) === ctrl) sessions.running.delete(b.session);
         // Her durumda (bitti / Durdur / model yok / hata) session.json + diff.patch diske yazılır
@@ -414,6 +415,8 @@ on("POST", "/screen/capture", async (req) => {
   const r = await captureScreen({ maxEdge: b.maxEdge ?? (settings().captureMaxEdge as number) });
   return json(r, r.ok ? 200 : 503);
 });
+// Context-sniffer: 4 veri tek çağrıda (pencere + cwd + seçili metin + git), sıcak yol <30ms
+on("GET", "/context/sniff", async () => json(await sniffContext()));
 on("GET", "/window/active", async () => json(await activeWindow()));
 on("POST", "/window/remember", async () => (await rememberForeignWindow(), json({ ok: true })));
 // Ekran geometrisi otomatik okunur (kscreen-doctor -o → okunamazsa 2304x1296 / merkez 1152,648)
@@ -424,6 +427,9 @@ const inputRoute =
   (kind: "mouse_move" | "click" | "type"): Route =>
   async (req) => {
     const b = await body(req);
+    // API koordinatı MANTIKSAL ekran pikselidir. Görüntü uzayı yalnızca ajan akışında (ekran görüntüsü + mapToScreen) anlamlıdır.
+    if (b.coord !== undefined && b.coord !== "logical")
+      return bad('API koordinatı mantıksaldır; "coord":"image" yalnızca ajan akışında (ekran görüntüsüyle) desteklenir', 400);
     const a = validateAction({ ...b, action: kind });
     if (!a) return bad("Geçersiz parametre");
     const r = await runAction(a, { sec, session: b.session ?? null, model: b.model ?? "kullanıcı", cwd: null, signal: req.signal });
@@ -460,12 +466,13 @@ on("POST", "/live", async (req) => {
   return json({ live: sec.liveMode });
 });
 
-/* ---- terminal (WS /terminal/:id) ---- */
+/* ---- terminal (WS /terminal/:id) — pty-manager ---- */
+on("GET", "/terminal", () => json({ terminals: pty.list() }));
 on("POST", "/terminal/create", async (req) => {
   const b = await body(req);
-  return json(createTerminal({ cwd: b.cwd, cols: b.cols, rows: b.rows }));
+  return json(pty.create({ cwd: b.cwd, cols: b.cols, rows: b.rows }));
 });
-on("DELETE", "/terminal/:id", (_r, _u, [id]) => (killTerminal(id), json({ ok: true })));
+on("DELETE", "/terminal/:id", (_r, _u, [id]) => (pty.kill(id), json({ ok: true })));
 
 /* ---- git ---- */
 on("GET", "/git/status", async (_r, url) => {
@@ -542,7 +549,7 @@ export function start(port = PORT) {
       if (denied) return denied;
       const wsm = url.pathname.match(/^\/terminal\/([^/]+)$/);
       if (wsm && req.headers.get("upgrade")?.toLowerCase() === "websocket") {
-        if (!getTerminal(wsm[1])) return bad("Terminal yok", 404);
+        if (!pty.has(wsm[1])) return bad("Terminal yok", 404);
         return srv.upgrade(req, { data: { term: wsm[1] } }) ? undefined : bad("WS yükseltme başarısız", 400);
       }
       for (const [method, re, h] of routes) {
@@ -563,21 +570,14 @@ export function start(port = PORT) {
       maxPayloadLength: 1 << 20,
       open(ws) {
         ws.data.detach =
-          attach(ws.data.term, (chunk) => {
+          pty.attach(ws.data.term, (chunk) => {
             if (chunk === null) ws.close(1000, "çıkış");
             else ws.send(chunk);
           }) ?? undefined;
       },
       message(ws, msg) {
         const text = typeof msg === "string" ? msg : new TextDecoder().decode(msg);
-        if (text.startsWith("\u0000")) {
-          try {
-            const c = JSON.parse(text.slice(1));
-            if (c.type === "resize") resizeTerminal(ws.data.term, Number(c.cols), Number(c.rows));
-          } catch {}
-          return;
-        }
-        writeTerminal(ws.data.term, text);
+        pty.handleMessage(ws.data.term, text); // "\u0000{json}" resize; gerisi ham klavye (\x03, \x0c dahil)
       },
       close(ws) {
         ws.data.detach?.();
@@ -585,6 +585,7 @@ export function start(port = PORT) {
     },
   });
   if (process.env.YAREN_SCHEDULER !== "0") scheduler.run();
+  void startWindowWatcher(); // context-sniffer pencere watcher'ı (KWin betiği + journal) — arka planda ısınır
   console.log(`[daemon] yaren-linux-dive ${VERSION} → http://${HOST}:${server.port}  (veri: ${DATA_DIR})`);
   audit({ model: null, action: "daemon", command: "başlat", result: `pid ${process.pid}` });
   return server;
@@ -596,8 +597,9 @@ async function shutdown() {
   shuttingDown = true;
   scheduler.stop();
   for (const c of sessions.running.values()) c.abort();
-  killAllTerminals();
+  pty.killAll();
   stopAllMcp();
+  await stopWindowWatcher().catch(() => {}); // KWin betiğini kaldır, journalctl takipçisini kapat
   // Kapanırken worktree'li oturumların diff'ini kaydet (en fazla 3 sn)
   const snaps = sessions.list().filter((s) => s.worktree).slice(0, 20).map((s) => sessions.snapshot(s.id).catch(() => {}));
   await Promise.race([Promise.all(snaps), Bun.sleep(3000)]);

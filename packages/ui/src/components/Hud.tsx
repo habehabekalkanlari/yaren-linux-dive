@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { actions } from "../actions";
+import { api } from "../api";
 import { useStore } from "../store";
 import { ContextBar } from "./TopBar";
 import { IconPanel, IconScreen, IconSend, IconShield, IconStop } from "./Icons";
@@ -35,10 +36,12 @@ export function Hud({ onWorkspace }: { onWorkspace: () => void }) {
   useEffect(() => {
     actions.pollWindow();
     actions.syncActive();
+    api("/context/sniff").catch(() => {}); // Super+Space: context-sniffer bağlamını tazele (pencere + cwd + seçim + git)
     const t = setInterval(() => document.visibilityState === "visible" && actions.pollWindow(), 4000);
     const onFocus = () => {
       actions.pollWindow();
       actions.syncActive(); // Workspace'te seçili oturum → son görev + adımlar güncel
+      api("/context/sniff").catch(() => {});
       input.current?.focus();
     };
     window.addEventListener("focus", onFocus);

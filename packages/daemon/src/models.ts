@@ -6,6 +6,7 @@ export type ChatMsg = { role: "system" | "user" | "assistant"; content: string; 
 
 export type StreamEvent =
   | { type: "token"; text: string }
+  | { type: "reasoning"; text: string } // modelin düşünme metni: DB'ye/audit'e yazılmaz, sadece UI çekmecesi
   | { type: "usage"; prompt: number; completion: number }
   | { type: "done"; reason: string };
 

@@ -50,6 +50,7 @@ export async function* streamChat(
     for await (const line of lines(r.body, signal)) {
       const j = JSON.parse(line);
       if (j.error) throw new Error(`Ollama: ${j.error}`);
+      if (j.message?.thinking) yield { type: "reasoning", text: String(j.message.thinking) }; // Ollama thinking modelleri
       if (j.message?.content) yield { type: "token", text: j.message.content };
       if (j.done) {
         if (j.prompt_eval_count != null) yield { type: "usage", prompt: j.prompt_eval_count, completion: j.eval_count ?? 0 };
@@ -89,8 +90,10 @@ export async function* streamChat(
     if (data === "[DONE]") break;
     const j = JSON.parse(data);
     if (j.error) throw new Error(`${provider.label}: ${typeof j.error === "string" ? j.error : (j.error.message ?? JSON.stringify(j.error))}`);
-    const delta = j.choices?.[0]?.delta?.content;
-    if (delta) yield { type: "token", text: delta };
+    const d0 = j.choices?.[0]?.delta;
+    const reasoningDelta = d0?.reasoning_content ?? d0?.reasoning; // DeepSeek / OpenRouter / llama.cpp
+    if (reasoningDelta) yield { type: "reasoning", text: String(reasoningDelta) };
+    if (d0?.content) yield { type: "token", text: d0.content };
     if (j.usage) yield { type: "usage", prompt: j.usage.prompt_tokens ?? 0, completion: j.usage.completion_tokens ?? 0 };
   }
   yield { type: "done", reason: signal.aborted ? "aborted" : "stop" };

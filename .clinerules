@@ -43,3 +43,11 @@
 - Bun workspaces: packages/daemon (Bun, bağımlılıksız), packages/ui (React+Tailwind v4+Vite), packages/desktop (Electron).
 - UI metinleri Türkçe. Düşük RAM (7.6GB) hedefi: ağır kütüphane ekleme, tembel yükle.
 - Değişiklikten sonra: `bun run typecheck && bun run test`.
+
+## Ekran Kalibrasyonu - Kalıcı
+- Mantıksal ekran: 2304x1296
+- Fiziksel ekran: 2880x1620
+- Ölçek: %125 (Scale: 1.25)
+- Merkez: her zaman (1152, 648)
+- 1920x1080 kullanma, o eski yanlış varsayım.
+- Her açılışta gerekirse `kscreen-doctor -o` ile Geometry satırını kontrol et.

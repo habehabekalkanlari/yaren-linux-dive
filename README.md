@@ -1,5 +1,8 @@
 # Yaren Linux Dive
+OpenChamber esinli, %100 yerel, offline-first Linux masaüstü AI ajanı.
+Bulut yok. Hesap yok. Senkron yok. Trafik sadece 127.0.0.1:4096
 
+![Yaren Linux Dive](docs/screenshot.png)
 Yerel, offline-first Linux masaüstü AI ajanı. CachyOS + KDE Plasma (Wayland) için.
 **Bulut / hesap / mobil / relay / senkron yok.** Trafik yalnızca `127.0.0.1`:
 4096 (daemon), 11434 (Ollama), 1234 (LM Studio), 8080 (llama-server).

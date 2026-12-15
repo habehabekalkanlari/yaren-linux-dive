@@ -1,7 +1,8 @@
 import { CONTEXT_WARN_TOKENS } from "./config";
-import { runAction, validateAction, type Action } from "./actions";
+import { runAction, validateAction, type Action, type ActionResult } from "./actions";
 import { parseComposer, SLASH_COMMANDS } from "./composer";
-import { activeWindow, captureScreen, type Capture } from "./desktop";
+import { activeWindow, captureScreen, readScreenGeometry, type Capture, type ScreenGeometry } from "./desktop";
+import { hasExplicitCoords, needsScreenFor } from "./intent";
 import { estimateTokens, NoModelError, resolveModel, streamChat, type ChatMsg } from "./models";
 import type { Security } from "./security";
 import type { Db } from "./db";
@@ -14,20 +15,32 @@ export type Emit = (event: string, data: unknown) => void;
 const HISTORY_BUDGET = 6000; // token — 4B yerel model + düşük RAM
 const MAX_ROUNDS = 3;
 
-function systemPrompt(o: { goal: string; live: boolean; window: string; cap: Capture | null; cwd: string | null; skills: string[] }) {
+function systemPrompt(o: {
+  goal: string;
+  live: boolean;
+  window: string;
+  cap: Capture | null;
+  cwd: string | null;
+  skills: string[];
+  geometry: ScreenGeometry;
+}) {
   return [
     "Sen Yaren'sin: kullanıcının Linux (KDE Plasma, Wayland) masaüstünde çalışan, tamamen yerel bir ajan. Türkçe cevap ver, kısa ve net ol.",
     "Bilmediğin şeyi uydurma. Ekranı görmediysen ekranda ne olduğunu söyleme. Aktif pencere okunamadıysa bunu belirt.",
     `Hedef: ${o.goal || "(belirlenmedi)"}`,
     `Aktif pencere: ${o.window}`,
+    `Ekran: ${o.geometry.width}x${o.geometry.height} mantıksal piksel (${o.geometry.source}). Çözünürlük varsayma; ekranın merkezine gitmek için x/y verme: {"action":"mouse_move","center":true}`,
     o.cap
-      ? `Ekran görüntüsü ekte: ${o.cap.out_width}x${o.cap.out_height} piksel. Koordinatları BU görüntünün pikselleriyle ver.`
-      : "Ekran görüntüsü yok. Fare koordinatı verme; gerekirse kullanıcıdan /ekran istemesini söyle.",
+      ? `Ekran görüntüsü ekte: ${o.cap.out_width}x${o.cap.out_height} piksel. Koordinatları BU görüntünün pikselleriyle ver; ekran ölçeğini daemon çevirir.`
+      : 'Ekran görüntüsü yok. Görmediğin ekrandaki bir öğeye koordinat verme, tıklama. Görüntü gerekiyorsa {"action":"screen"} bloğu yaz; bulamazsan "bulamadım" de.',
+    "Kullanıcı \"Kapat'a bas\" gibi bir şey söylerse koordinat isteme: ekran görüntüsündeki düğmeyi bul, merkezini hesapla ve click bloğu ver. Bulamazsan tahmin edip tıklama; click yazma ve \"bulamadım\" de.",
     `Çalışma dizini (worktree): ${o.cwd ?? "yok — dosya yazamazsın"}`,
     `Mod: ${o.live ? "CANLI (eylemler izinle gerçekten uygulanır)" : "DRY-RUN (fare/klavye eylemleri sadece plan olarak gösterilir)"}`,
     "Eylem önermek için cevabının sonunda her eylemi ayrı bir ```action bloğunda tek JSON olarak yaz:",
     '{"action":"mouse_move","x":120,"y":340,"target":"Kaydet düğmesi"}',
+    '{"action":"mouse_move","center":true,"target":"ekran merkezi"}',
     '{"action":"click","x":120,"y":340,"button":"left","target":"Kaydet düğmesi"}',
+    '{"action":"screen"}',
     '{"action":"type","text":"merhaba"}',
     '{"action":"exec","command":"git status"}',
     '{"action":"file_write","path":"src/a.ts","content":"..."}',
@@ -37,18 +50,25 @@ function systemPrompt(o: { goal: string; live: boolean; window: string; cap: Cap
   ].join("\n");
 }
 
-export function extractActions(text: string): { actions: Action[]; invalid: number } {
+/** action bloklarını ayıkla. {"action":"screen"} bir eylem değil, ekran görüntüsü isteğidir (screens sayacı). */
+export function extractActions(text: string): { actions: Action[]; screens: number; invalid: number } {
   const actions: Action[] = [];
+  let screens = 0;
   let invalid = 0;
   for (const m of text.matchAll(/```action\s*\n([\s\S]*?)```/g)) {
     try {
-      const a = validateAction(JSON.parse(m[1].trim()));
+      const raw = JSON.parse(m[1].trim());
+      if (raw && raw.action === "screen") {
+        screens++;
+        continue;
+      }
+      const a = validateAction(raw);
       a ? actions.push(a) : invalid++;
     } catch {
       invalid++;
     }
   }
-  return { actions: actions.slice(0, 8), invalid };
+  return { actions: actions.slice(0, 8), screens, invalid };
 }
 
 /** Görüntü pikseli → ydotool mantıksal piksel (KDE ölçeği hesaba katılır). */
@@ -145,18 +165,28 @@ async function converse(o: {
   const { deps, s, parsed, chosen, modelName, emit, signal, step } = o;
   const { sessions, sec } = deps;
 
-  // Bağlam: aktif pencere + ekran
+  // Bağlam: aktif pencere + ekran geometrisi + ekran görüntüsü
   const aw = await activeWindow();
   const windowText = aw.ok ? `${aw.title} [${aw.app}]` : aw.error;
+  const geometry = await readScreenGeometry();
   let cap: Capture | null = null;
-  if (o.wantCapture && !chosen.provider.allowImages) {
+  // "Kapat'a bas" gibi ekranda öğe bulmayı gerektiren isteklerde koordinat sorulmaz: önce ekranı al (otomatik).
+  // Kullanıcı koordinat verdiyse (ör. "100,200'e tıkla") ekran görüntüsü gerekmez.
+  const requireSight = needsScreenFor(parsed.text) && !hasExplicitCoords(parsed.text);
+  const autoCapture = requireSight && !o.wantCapture;
+  const wantsShot = o.wantCapture || autoCapture;
+  if (wantsShot && !chosen.provider.allowImages) {
     step(`Ekran görüntüsü gönderilmedi: ${chosen.provider.label} uzak sağlayıcı (Ayarlar > Model'den izin verilebilir)`, "deny");
-  } else if (o.wantCapture) {
+    if (autoCapture) step("Bulamadım: ekran görüntüsü olmadan düğme aranamaz; tıklama yapılmadı.", "deny");
+  } else if (wantsShot) {
     const c = await captureScreen();
     if (c.ok) {
       cap = c;
-      step(`Ekran görüldü (${c.backend}, ${c.width}x${c.height})`, "screen");
-    } else step(`Ekran alınamadı: ${c.tried.join(" | ")}`, "error");
+      step(`${autoCapture ? "Ekran görüldü (otomatik" : "Ekran görüldü ("}${c.backend}, ${c.width}x${c.height})`, "screen");
+    } else {
+      step(`Ekran alınamadı: ${c.tried.join(" | ")}`, "error");
+      if (autoCapture) step("Bulamadım: ekran görüntüsü alınamadığı için düğme bulunamadı; tıklama yapılmadı.", "deny");
+    }
   }
 
   const fileCtx = parsed.files.filter((f) => f.content).map((f) => `\n--- @${f.path} ---\n${f.content}`).join("");
@@ -167,6 +197,7 @@ async function converse(o: {
     cap,
     cwd: s.worktree,
     skills: parsed.skills.flatMap((k) => (k.content ? [k.content] : [])),
+    geometry,
   });
   const history: ChatMsg[] = [];
   let budget = HISTORY_BUDGET - estimateTokens(sys + fileCtx);
@@ -210,14 +241,54 @@ async function converse(o: {
     }
     sessions.touch(s.id, true);
 
-    const { actions, invalid } = extractActions(out);
+    const { actions, screens, invalid } = extractActions(out);
     if (invalid) step(`${invalid} geçersiz eylem bloğu yok sayıldı`, "error");
-    if (!actions.length) break;
+
+    // Model {"action":"screen"} ile ekran görüntüsü istediyse al; görüntüyü ekte gönderip tekrar sor.
+    let screenRequested = screens > 0 && !cap;
+    if (screenRequested) {
+      if (!chosen.provider.allowImages) {
+        step(`Ekran görüntüsü gönderilemez: ${chosen.provider.label} uzak sağlayıcı`, "deny");
+        screenRequested = false;
+      } else {
+        const c = await captureScreen();
+        if (c.ok) {
+          cap = c;
+          step(`Ekran görüntüsü istendi (${c.backend}, ${c.width}x${c.height})`, "screen");
+        } else {
+          step(`Ekran alınamadı: ${c.tried.join(" | ")}`, "error");
+          screenRequested = false;
+        }
+      }
+    }
+    if (!actions.length) {
+      if (screenRequested && cap) {
+        messages.push(
+          { role: "assistant", content: out },
+          {
+            role: "user",
+            content: "İşte ekran görüntüsü. Düğmeyi/öğeyi bul, merkezini hesapla ve click bloğu ver. Bulamazsan click yazma, sadece 'bulamadım' de.",
+            images: [cap.base64],
+          },
+        );
+        continue;
+      }
+      break;
+    }
     const results: string[] = [];
     let executed = false;
     for (const raw of actions) {
       if (signal.aborted) break;
       const a = mapToScreen(raw, cap);
+      // "Kapat'a bas" gibi isteklerde ekran görüntüsü yoksa tahmini tıklama YOK: "bulamadım".
+      const guesses = requireSight && !cap && ((a.action === "click" && !a.center) || (a.action === "mouse_move" && !a.center));
+      if (guesses) {
+        const r: ActionResult = { status: "denied", message: "Bulamadım: ekran görüntüsü olmadan tahmin edip tıklamadım." };
+        step(r.message, "deny");
+        emit("action", { action: a, result: r });
+        results.push(`${a.action}: denied — ${r.message}`);
+        continue;
+      }
       if ("target" in a && a.target) step(`Hedef bulundu: ${a.target}${"x" in a && a.x !== undefined ? ` (${a.x}, ${a.y})` : ""}`, "target");
       const r = await runAction(a, { sec, session: s.id, model: modelName, cwd: s.worktree, signal, step, proposals: deps.proposals });
       if (r.status === "proposed") {
@@ -230,7 +301,19 @@ async function converse(o: {
       emit("action", { action: a, result: r });
       results.push(`${a.action}: ${r.status} — ${r.message}${r.output ? `\n${r.output.slice(0, 2000)}` : ""}`);
     }
-    if (!executed || signal.aborted) break; // dry-run / red → döngü durur
+    if (signal.aborted || (!executed && !(screenRequested && cap))) break;
+    if (screenRequested && cap && !executed) {
+      messages.push(
+        { role: "assistant", content: out },
+        {
+          role: "user",
+          content: "İşte ekran görüntüsü. Düğmeyi/öğeyi bul, merkezini hesapla ve click bloğu ver. Bulamazsan click yazma, sadece 'bulamadım' de.",
+          images: [cap.base64],
+        },
+      );
+      continue;
+    }
+    if (!executed) break; // dry-run / red → döngü durur
     messages.push(
       { role: "assistant", content: out },
       { role: "user", content: `Eylem sonuçları:\n${results.join("\n\n")}\nDevam et veya bittiğini söyle.` },
@@ -248,7 +331,15 @@ export async function runOnce(
   deps: Deps,
   o: { session: NonNullable<ReturnType<Sessions["get"]>>; text: string; provider: ActiveProvider; model: string; runId: string; signal: AbortSignal; onToken?: (t: string) => void },
 ) {
-  const sys = systemPrompt({ goal: o.session.goal, live: false, window: "(çoklu çalıştırma: pencere bağlamı yok)", cap: null, cwd: o.session.worktree, skills: [] });
+  const sys = systemPrompt({
+    goal: o.session.goal,
+    live: false,
+    window: "(çoklu çalıştırma: pencere bağlamı yok)",
+    cap: null,
+    cwd: o.session.worktree,
+    skills: [],
+    geometry: await readScreenGeometry(),
+  });
   const messages: ChatMsg[] = [
     { role: "system", content: sys + "\nBu bir karşılaştırma çalıştırması: sadece cevabını ve gerekirse file_write eylemlerini ver." },
     { role: "user", content: o.text },
@@ -260,7 +351,8 @@ export async function runOnce(
       o.onToken?.(ev.text);
     }
   }
-  const { actions, invalid } = extractActions(answer);
+  const { actions, screens, invalid } = extractActions(answer);
+  const skippedScreens = screens;
   const proposals: { id: string; path: string }[] = [];
   const skipped: string[] = [];
   for (const a of actions) {
@@ -280,5 +372,6 @@ export async function runOnce(
     if (r.status === "proposed" && r.proposal) proposals.push({ id: r.proposal, path: a.path });
     else skipped.push(`file_write ${a.path}: ${r.message}`);
   }
+  if (skippedScreens) skipped.push("screen (çoklu çalıştırmada ekran istenmez)");
   return { answer, proposals, skipped, invalid };
 }

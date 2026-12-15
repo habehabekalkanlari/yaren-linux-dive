@@ -10,7 +10,7 @@ import { audit, tailAudit } from "./audit";
 import { listSkills, SLASH_COMMANDS } from "./composer";
 import { ALLOWED_HOSTS, ALLOWED_ORIGINS, AUDIT_PATH, CONTEXT_WARN_TOKENS, DATA_DIR, HOST, PORT, UI_DIST, WORKTREE_ROOT } from "./config";
 import { getSetting, openDb, setSetting } from "./db";
-import { activeWindow, captureScreen, rememberForeignWindow, screenScale, ydotoolStatus } from "./desktop";
+import { activeWindow, captureScreen, lastPointerPosition, readScreenGeometry, rememberForeignWindow, screenScale, ydotoolStatus } from "./desktop";
 import { status as gitStatus } from "./git";
 import { listAllTools, stopAllMcp } from "./mcp";
 import { describeError, listModels } from "./models";
@@ -416,7 +416,8 @@ on("POST", "/screen/capture", async (req) => {
 });
 on("GET", "/window/active", async () => json(await activeWindow()));
 on("POST", "/window/remember", async () => (await rememberForeignWindow(), json({ ok: true })));
-on("GET", "/screen/info", async () => json({ scale: await screenScale() }));
+// Ekran geometrisi otomatik okunur (kscreen-doctor -o → okunamazsa 2304x1296 / merkez 1152,648)
+on("GET", "/screen/info", async () => json({ scale: await screenScale(), geometry: await readScreenGeometry() }));
 
 /* ---- girdi: dry-run + izin kartı + audit runAction içinde ---- */
 const inputRoute =
@@ -431,7 +432,7 @@ const inputRoute =
 on("POST", "/input/mouse_move", inputRoute("mouse_move"));
 on("POST", "/input/click", inputRoute("click"));
 on("POST", "/input/type", inputRoute("type"));
-on("GET", "/input/status", async () => json({ ydotool: await ydotoolStatus(), live: sec.liveMode }));
+on("GET", "/input/status", async () => json({ ydotool: await ydotoolStatus(), live: sec.liveMode, pointer: lastPointerPosition() }));
 
 /* ---- izinler / mod / canlı ---- */
 on("GET", "/permissions", () => json({ pending: sec.pending(), history: sec.history() }));

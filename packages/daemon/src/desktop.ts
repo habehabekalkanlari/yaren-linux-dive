@@ -24,6 +24,62 @@ export async function run(cmd: string[], opts: { timeoutMs?: number; stdin?: str
 
 export const which = (bin: string) => Bun.which(bin) !== null;
 
+/* ------------------------------ Ekran geometrisi (otomatik okuma) ------------------------------ */
+
+/**
+ * Her fare hareketinden önce `kscreen-doctor -o` çalıştırılır ve `Geometry: 0,0 WxH` satırı okunur.
+ * Okunamazsa 2304x1296 / merkez (1152, 648) kullanılır. 1920x1080 VARSAYILMAZ.
+ * Test/override için: YAREN_SCREEN_GEOMETRY="2304x1296" (okunmuş gibi) ya da "off" (okunamaz → fallback).
+ */
+export const FALLBACK_SCREEN = { width: 2304, height: 1296, centerX: 1152, centerY: 648 } as const;
+
+export type ScreenGeometry = {
+  ok: boolean;
+  width: number;
+  height: number;
+  centerX: number;
+  centerY: number;
+  source: "kscreen-doctor" | "fallback";
+};
+
+function geoOf(width: number, height: number, ok: boolean, source: ScreenGeometry["source"]): ScreenGeometry {
+  return { ok, width, height, centerX: Math.floor(width / 2), centerY: Math.floor(height / 2), source };
+}
+
+/** kscreen-doctor -o çıktısından geometriyi ayıkla. ANSI renk kodları temizlenir; 0,0 olan tercih edilir. */
+export function parseKscreenGeometry(stdout: string): { x: number; y: number; width: number; height: number } | null {
+  const clean = stdout.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
+  const all = [...clean.matchAll(/Geometry:\s*(-?\d+),(-?\d+)\s+(\d+)x(\d+)/g)].map((m) => ({
+    x: Number(m[1]),
+    y: Number(m[2]),
+    width: Number(m[3]),
+    height: Number(m[4]),
+  }));
+  const g = all.find((x) => x.x === 0 && x.y === 0) ?? all[0];
+  if (!g || !(g.width > 0 && g.height > 0)) return null;
+  return g;
+}
+
+/** Ekran geometrisini oku (kscreen-doctor -o → fallback). Önbellek yok: her çağrıda yeniden okur. */
+export async function readScreenGeometry(): Promise<ScreenGeometry> {
+  const override = process.env.YAREN_SCREEN_GEOMETRY;
+  if (override !== undefined && override.trim() !== "") {
+    const m = /^(\d+)x(\d+)$/i.exec(override.trim());
+    if (m && Number(m[1]) > 0 && Number(m[2]) > 0) return geoOf(Number(m[1]), Number(m[2]), true, "kscreen-doctor");
+    return geoOf(FALLBACK_SCREEN.width, FALLBACK_SCREEN.height, false, "fallback");
+  }
+  if (which("kscreen-doctor")) {
+    try {
+      const r = await run(["kscreen-doctor", "-o"], { timeoutMs: 2500 });
+      if (r.code === 0) {
+        const g = parseKscreenGeometry(r.stdout);
+        if (g) return geoOf(g.width, g.height, true, "kscreen-doctor");
+      }
+    } catch {}
+  }
+  return geoOf(FALLBACK_SCREEN.width, FALLBACK_SCREEN.height, false, "fallback");
+}
+
 /* ------------------------------ Ekran görüntüsü ------------------------------ */
 
 export type Capture = {
@@ -70,6 +126,23 @@ async function grimCapture(out: string): Promise<string> {
 }
 
 export async function captureScreen(opts: { maxEdge?: number; order?: string[] } = {}): Promise<Capture | CaptureFail> {
+  // Test kancası: gerçek ekranı çekmeden sabit bir kare döndür (YAREN_CAPTURE_MODE=fake) ya da daima başarısız ol (fail)
+  const mode = process.env.YAREN_CAPTURE_MODE;
+  if (mode === "fake") {
+    return {
+      ok: true,
+      backend: "portal",
+      mime: "image/jpeg",
+      base64: Buffer.from("YAREN_FAKE_SCREEN_JPEG").toString("base64"),
+      width: 2880,
+      height: 1620,
+      out_width: 1280,
+      out_height: 720,
+      scale: 1.25,
+      tried: ["fake: ok"],
+    };
+  }
+  if (mode === "fail") return { ok: false, error: "Ekran görüntüsü alınamadı", tried: ["fake: kapalı"] };
   const maxEdge = Math.max(320, Math.min(opts.maxEdge ?? 1280, 2880));
   const order = opts.order ?? (process.env.YAREN_CAPTURE_ORDER || "portal,spectacle,grim").split(",");
   const tried: string[] = [];
@@ -129,12 +202,29 @@ export async function ydotoolStatus(): Promise<{ ok: boolean; reason?: string; s
   return { ok: false, reason: "ydotoold çalışmıyor (bağlantı reddedildi)", socket };
 }
 
-export type InputPlan = { argv: string[]; description: string };
+/** Yumuşak fare hareketi: tek ışınlanma yok — 20 adım, her adım ayrı ydotool çağrısı, adımlar arası 15 ms. */
+export const SMOOTH_STEPS = 20;
+export const SMOOTH_DELAY_MS = 15;
+
+export type InputPlan =
+  | { kind: "move"; x: number; y: number; description: string }
+  | { kind: "click"; button: Button; description: string }
+  | { kind: "type"; text: string; description: string };
+
+/** Son bilinen imleç konumu (ydotool ile biz taşıdık). Wayland'da imleç konumu okunamaz. */
+let lastPointer: { x: number; y: number } | null = null;
+export function lastPointerPosition() {
+  return lastPointer;
+}
+/** Testler için: imleç durumunu sıfırla (başlangıç = ekran merkezi). */
+export function resetPointerPosition() {
+  lastPointer = null;
+}
 
 /** x,y: mantıksal ekran pikseli (KDE ölçeklemesi sonrası; 2880x1620 @1.25 → 2304x1296). */
 export function planMouseMove(x: number, y: number): InputPlan {
   const xi = Math.round(x), yi = Math.round(y);
-  return { argv: [YDOTOOL_BIN, "mousemove", "--absolute", "-x", String(xi), "-y", String(yi)], description: `Fare → (${xi}, ${yi})` };
+  return { kind: "move", x: xi, y: yi, description: `Fare → (${xi}, ${yi}) — ${SMOOTH_STEPS} adım × ${SMOOTH_DELAY_MS} ms` };
 }
 
 const BUTTON_CODE = { left: "0xC0", right: "0xC1", middle: "0xC2" } as const;
@@ -144,20 +234,51 @@ export function planClick(button: Button = "left", x?: number, y?: number): Inpu
   const plans: InputPlan[] = [];
   if (x !== undefined && y !== undefined) plans.push(planMouseMove(x, y));
   const label = { left: "sol", right: "sağ", middle: "orta" }[button];
-  plans.push({ argv: [YDOTOOL_BIN, "click", BUTTON_CODE[button]], description: `${label} tıklama` });
+  plans.push({ kind: "click", button, description: `${label} tıklama` });
   return plans;
 }
 
 export function planType(text: string): InputPlan {
-  return { argv: [YDOTOOL_BIN, "type", "--key-delay", "8", "--", text], description: `Yaz: ${text.length} karakter` };
+  return { kind: "type", text, description: `Yaz: ${text.length} karakter` };
 }
 
-export async function execInput(plans: InputPlan[]) {
+/** Planın audit/izin kartı için komut metni. */
+export function inputCommandText(p: InputPlan): string {
+  if (p.kind === "move") return `${YDOTOOL_BIN} mousemove --absolute -x ${p.x} -y ${p.y} (${SMOOTH_STEPS} adım × ${SMOOTH_DELAY_MS} ms)`;
+  if (p.kind === "click") return `${YDOTOOL_BIN} click ${BUTTON_CODE[p.button]}`;
+  return `${YDOTOOL_BIN} type --key-delay 8 -- ${p.text}`;
+}
+
+/** Başlangıçtan hedefe doğrusal interpolasyonla 20 adımda, her adım ayrı ydotool mousemove ile. */
+async function smoothMove(target: { x: number; y: number }, env: Record<string, string>, from: { x: number; y: number }, signal?: AbortSignal) {
+  for (let i = 1; i <= SMOOTH_STEPS; i++) {
+    if (signal?.aborted) return;
+    const t = i / SMOOTH_STEPS;
+    const x = i === SMOOTH_STEPS ? target.x : Math.round(from.x + (target.x - from.x) * t);
+    const y = i === SMOOTH_STEPS ? target.y : Math.round(from.y + (target.y - from.y) * t);
+    const r = await run([YDOTOOL_BIN, "mousemove", "--absolute", "-x", String(x), "-y", String(y)], { timeoutMs: 5000, env });
+    if (r.code !== 0) throw new Error(`ydotool hata (${r.code}): ${r.stderr.slice(0, 200)}`);
+    if (i < SMOOTH_STEPS) await Bun.sleep(SMOOTH_DELAY_MS);
+  }
+  if (!signal?.aborted) lastPointer = { x: target.x, y: target.y };
+}
+
+export async function execInput(plans: InputPlan[], opts: { signal?: AbortSignal; geometry?: ScreenGeometry } = {}) {
   const st = await ydotoolStatus();
   if (!st.ok) throw new Error(`${st.reason}. Çözüm: 'systemctl --user enable --now ydotool' ya da 'ydotoold &'`);
+  const env = { YDOTOOL_SOCKET: st.socket };
+  const geo = opts.geometry ?? (await readScreenGeometry());
   for (const p of plans) {
-    const r = await run(p.argv, { timeoutMs: 15_000, env: { YDOTOOL_SOCKET: st.socket } });
-    if (r.code !== 0) throw new Error(`ydotool hata (${r.code}): ${r.stderr.slice(0, 200)}`);
+    if (p.kind === "move") {
+      // ilk hareket: son bilinen konum yoksa ekranın merkezinden başla (kscreen-doctor'dan okunan geometri)
+      await smoothMove({ x: p.x, y: p.y }, env, lastPointer ?? { x: geo.centerX, y: geo.centerY }, opts.signal);
+    } else if (p.kind === "click") {
+      const r = await run([YDOTOOL_BIN, "click", BUTTON_CODE[p.button]], { timeoutMs: 15_000, env });
+      if (r.code !== 0) throw new Error(`ydotool hata (${r.code}): ${r.stderr.slice(0, 200)}`);
+    } else {
+      const r = await run([YDOTOOL_BIN, "type", "--key-delay", "8", "--", p.text], { timeoutMs: 30_000, env });
+      if (r.code !== 0) throw new Error(`ydotool hata (${r.code}): ${r.stderr.slice(0, 200)}`);
+    }
   }
 }
 

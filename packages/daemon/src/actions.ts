@@ -1,13 +1,23 @@
 import { audit } from "./audit";
-import { execInput, planClick, planMouseMove, planType, type Button, type InputPlan } from "./desktop";
+import {
+  execInput,
+  inputCommandText,
+  planClick,
+  planMouseMove,
+  planType,
+  readScreenGeometry,
+  type Button,
+  type InputPlan,
+  type ScreenGeometry,
+} from "./desktop";
 import { callTool } from "./mcp";
 import type { Proposals } from "./proposals";
 import { sandboxExec } from "./sandbox";
 import { commandTouchesDenied, decisionText, isAllowed, type ActionKind, type Security } from "./security";
 
 export type Action =
-  | { action: "mouse_move"; x: number; y: number; target?: string }
-  | { action: "click"; x?: number; y?: number; button?: Button; target?: string }
+  | { action: "mouse_move"; x?: number; y?: number; center?: boolean; target?: string }
+  | { action: "click"; x?: number; y?: number; center?: boolean; button?: Button; target?: string }
   | { action: "type"; text: string; target?: string }
   | { action: "exec"; command: string }
   | { action: "file_write"; path: string; content: string }
@@ -38,9 +48,12 @@ export function validateAction(raw: any): Action | null {
   const num = (v: unknown) => typeof v === "number" && Number.isFinite(v) && v >= 0 && v < 20000;
   switch (raw.action) {
     case "mouse_move":
+      // {"action":"mouse_move","center":true} → ekran merkezi (kscreen-doctor -o; okunamazsa 1152,648)
+      if (raw.center === true) return { action: "mouse_move", center: true, target: str(raw.target) };
       return num(raw.x) && num(raw.y) ? { action: "mouse_move", x: raw.x, y: raw.y, target: str(raw.target) } : null;
     case "click": {
       const button = ["left", "right", "middle"].includes(raw.button) ? raw.button : "left";
+      if (raw.center === true) return { action: "click", center: true, button, target: str(raw.target) };
       if ((raw.x !== undefined || raw.y !== undefined) && !(num(raw.x) && num(raw.y))) return null;
       return { action: "click", x: raw.x, y: raw.y, button, target: str(raw.target) };
     }
@@ -60,7 +73,11 @@ export function validateAction(raw: any): Action | null {
 const str = (v: unknown) => (typeof v === "string" ? v.slice(0, 200) : undefined);
 
 function inputPlans(a: Action): InputPlan[] {
-  if (a.action === "mouse_move") return [planMouseMove(a.x, a.y)];
+  if (a.action === "mouse_move") {
+    // çözümlenmiş (x,y) olmalı; center:true runAction içinde geometriden çözülür
+    if (a.x === undefined || a.y === undefined) return [];
+    return [planMouseMove(a.x, a.y)];
+  }
   if (a.action === "click") return planClick(a.button ?? "left", a.x, a.y);
   if (a.action === "type") return [planType(a.text)];
   return [];
@@ -74,7 +91,23 @@ function inputPlans(a: Action): InputPlan[] {
  *  4) çalıştır → audit.log
  */
 export async function runAction(a: Action, ctx: ActionCtx): Promise<ActionResult> {
-  const d = describe(a);
+  // 0) Otomatik ekran okuma: her fare eyleminden önce kscreen-doctor -o (okunamazsa 2304x1296 → merkez 1152,648).
+  //    Ekranın merkezine gitmek isteyen eylem (center:true) koordinatını buradan alır; 1920x1080 varsayılmaz.
+  let act: Action = a;
+  let geo: ScreenGeometry | undefined;
+  if (a.action === "mouse_move" || a.action === "click") {
+    geo = await readScreenGeometry();
+    if (a.center) {
+      act = { ...a, x: geo.centerX, y: geo.centerY, center: undefined };
+      ctx.step?.(
+        `Ekran okundu: ${geo.width}x${geo.height} (${geo.source}) → merkez (${geo.centerX}, ${geo.centerY})`,
+        "info",
+      );
+    } else if (!geo.ok) {
+      ctx.step?.(`Ekran geometrisi okunamadı; varsayılan 2304x1296 / merkez (1152, 648) kullanılıyor`, "info");
+    }
+  }
+  const d = describe(act);
   const log = (result: string, decision?: string) =>
     audit({ model: ctx.model, action: d.kind, command: d.detail, result, decision, mode: ctx.sec.mode, session: ctx.session });
 
@@ -111,7 +144,7 @@ export async function runAction(a: Action, ctx: ActionCtx): Promise<ActionResult
   }
 
   // 2) Dry-run
-  const plans = inputPlans(a);
+  const plans = inputPlans(act);
   if (plans.length && !ctx.sec.liveMode) {
     const plan = plans.map((p) => p.description);
     log(`dry-run: ${plan.join(" → ")}`, "dry_run");
@@ -131,7 +164,7 @@ export async function runAction(a: Action, ctx: ActionCtx): Promise<ActionResult
   try {
     let output = "";
     if (plans.length) {
-      await execInput(plans);
+      await execInput(plans, { signal: ctx.signal, geometry: geo }); // yumuşak fare: 20 adım × 15 ms, adım başı ayrı ydotool
       output = plans.map((p) => p.description).join(" → ");
     } else if (a.action === "exec") {
       const cwd = ctx.cwd ?? process.env.HOME!;
@@ -152,12 +185,16 @@ export async function runAction(a: Action, ctx: ActionCtx): Promise<ActionResult
 export function describe(a: Action): { kind: ActionKind; summary: string; detail: string } {
   switch (a.action) {
     case "mouse_move":
-      return { kind: "mouse_move", summary: `Fareyi taşı${a.target ? ` → ${a.target}` : ""}`, detail: `ydotool mousemove --absolute -x ${Math.round(a.x)} -y ${Math.round(a.y)}` };
+      return {
+        kind: "mouse_move",
+        summary: `Fareyi taşı${a.target ? ` → ${a.target}` : ""}`,
+        detail: inputPlans(a).map(inputCommandText).join("\n") || "ekran merkezi",
+      };
     case "click":
       return {
         kind: "click",
         summary: `Tıkla${a.target ? `: ${a.target}` : ""}`,
-        detail: inputPlans(a).map((p) => p.argv.join(" ")).join("\n"),
+        detail: inputPlans(a).map(inputCommandText).join("\n") || "ekran merkezi",
       };
     case "type":
       return { kind: "type", summary: `Klavyeyle yaz (${a.text.length} karakter)${a.target ? ` → ${a.target}` : ""}`, detail: a.text };

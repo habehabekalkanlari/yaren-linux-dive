@@ -24,6 +24,13 @@
   whisper yoksa / mikrofon kapalıysa açıkça söylenir; metin UYDURULMAZ.
 - Veri dizini (~/.local/share/yaren-linux-dive: .env, dive.db, audit.log) ajan yazmalarına ve okumalarına kapalıdır.
 - Terminal: Ctrl+C = \x03 (SIGINT), Ctrl+L = \x0c + term.clear(); yapıştırma xterm'e gitmeden önce önizlenir.
+- Fare: her mouse_move/click öncesi `kscreen-doctor -o` → `Geometry: 0,0 WxH` okunur; merkez (W/2, H/2).
+  Okunamazsa 2304x1296 / merkez 1152,648. 1920x1080 VARSAYILMAZ. Merkez hedefi: `{"action":"mouse_move","center":true}`.
+- Fare hareketi tek ışınlanma değil: başlangıçtan hedefe 20 adım, her adım ayrı `ydotool mousemove`, arada 15 ms.
+  Başlangıç = son bilinen imleç konumu; yoksa ekran merkezi.
+- "Kapat'a bas" gibi ekranda öğe bulmayı isteyen komutlarda koordinat sorulmaz: ekran görüntüsü otomatik alınır,
+  düğme bulunur, merkezi hesaplanır, 20 adımlı hareketle tıklanır. Bulunamazsa tahmini tıklama YOK; "bulamadım" denir.
+  Ekran görüntüsü yoksa (kullanıcı koordinat vermediyse) click/mouse_move engellenir; model `{"action":"screen"}` ile ekran isteyebilir.
 - Varsayılan DENY: ~/.config, ~/.ssh, ~/.gnupg, .env* — hiçbir izin modu bunu açamaz.
 - Model yoksa cevap UYDURMA. UI "Model yok" der.
 - Aktif pencere okunamazsa "Pencere okunamadı" de; tahmin etme.

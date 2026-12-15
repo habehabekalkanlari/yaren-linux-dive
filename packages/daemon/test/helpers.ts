@@ -107,6 +107,7 @@ export const writeAction = (path: string, content: string, note = "Değiştiriyo
 export function fakeOllama(port: number, opts: { reply: string | ((model: string) => string); delayMs?: number; tokens?: number; models?: string[] }) {
   let aborted = 0;
   let served = 0;
+  const bodies: any[] = [];
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port,
@@ -114,7 +115,8 @@ export function fakeOllama(port: number, opts: { reply: string | ((model: string
       const url = new URL(req.url);
       if (url.pathname === "/api/tags") return Response.json({ models: (opts.models ?? ["sahte:4b"]).map((name) => ({ name })) });
       const reqBody = url.pathname === "/api/chat" ? await req.json() : null;
-      const reply = typeof opts.reply === "function" ? opts.reply(reqBody?.model ?? "") : opts.reply;
+      if (reqBody) bodies.push(reqBody);
+      const reply = typeof opts.reply === "function" ? opts.reply(reqBody?.model ?? "", bodies.length) : opts.reply;
       if (url.pathname === "/api/chat") {
         served++;
         const enc = new TextEncoder();
@@ -146,6 +148,8 @@ export function fakeOllama(port: number, opts: { reply: string | ((model: string
   });
   return {
     server,
+    /** Modele giden /api/chat istek gövdesi (mesajlar, ekler) — sırayla. */
+    bodies,
     get aborted() {
       return aborted;
     },

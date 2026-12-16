@@ -49,3 +49,24 @@ export type ModelEntry = { id: string; provider: string; name: string };
 export type Ctx = { used: number; limit: number; warn: boolean; estimated: boolean };
 
 export type ActiveWindow = { ok: true; title: string; app: string } | { ok: false; error: string };
+
+/** FAZ C: daemon'daki ajan görevi (agent:task SSE / GET /agent/tasks). */
+export type AgentStepView = {
+  id: string;
+  text: string;
+  action: string;
+  status: string;
+  result?: string;
+  error?: string;
+};
+
+export type AgentTaskView = {
+  id: string;
+  title: string;
+  status: string;
+  steps: AgentStepView[];
+  createdAt: number;
+  updatedAt?: number;
+  session?: string | null;
+  worktree?: string | null;
+};

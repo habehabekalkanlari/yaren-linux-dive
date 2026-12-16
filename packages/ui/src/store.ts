@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { parseReasoningMode, type ReasoningMode, type ReasoningState } from "./reasoning";
-import type { ActiveWindow, Ctx, Message, Mode, ModelEntry, PermissionCard, Session } from "./types";
+import type { ActiveWindow, AgentTaskView, Ctx, Message, Mode, ModelEntry, PermissionCard, Session } from "./types";
 
 /** Hafif global durum (bağımlılıksız). */
 export type Step = { id: number; text: string; kind: string; at: number };
@@ -31,6 +31,7 @@ export type State = {
   history: Session[]; // bitmiş görevler (Geçmiş)
   proposalTick: number; // öneri değişince Git Diff yenilenir
   multiTick: number; // çoklu çalıştırma güncellemesi
+  agentTask: AgentTaskView | null; // FAZ C: son ajan görevi (SSE agent:task)
 };
 
 let state: State = {
@@ -60,6 +61,7 @@ let state: State = {
   history: [],
   proposalTick: 0,
   multiTick: 0,
+  agentTask: null,
 };
 
 const listeners = new Set<() => void>();

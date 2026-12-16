@@ -1,7 +1,8 @@
 import { api, postStream, subscribe } from "./api";
+import { isAgentPauseCommand, pickLatestAgentTask } from "./agentActivity";
 import { nextReasoning, type ReasoningMode } from "./reasoning";
 import { get, set, type State } from "./store";
-import type { ActiveWindow, Message, Mode, ModelEntry, Session } from "./types";
+import type { ActiveWindow, AgentTaskView, Message, Mode, ModelEntry, Session } from "./types";
 
 let streamCtrl: AbortController | null = null;
 
@@ -19,6 +20,7 @@ export const actions = {
         if (up) {
           actions.refreshSessions().catch(() => {});
           actions.refreshModels();
+          actions.refreshAgentTask();
           api("/settings").then((s) => set({ hotkey: s.hotkey })).catch(() => {});
         }
       });
@@ -82,6 +84,28 @@ export const actions = {
     }
   },
 
+  /** FAZ C: daemon'daki ajan görevini tazele (SSE bağlanınca / yeniden bağlanınca). */
+  async refreshAgentTask() {
+    try {
+      const r = await api<{ tasks?: AgentTaskView[] }>("/agent/tasks");
+      const t = pickLatestAgentTask(Array.isArray(r.tasks) ? r.tasks : []);
+      if (t) set({ agentTask: t });
+    } catch {}
+  },
+
+  /** FAZ C: "dur" denirse / Durdur'a basılırsa aktif görevi duraklat (async, UI'ı dondurmaz). */
+  async pauseAgent() {
+    const t = get().agentTask;
+    if (!t || (t.status !== "running" && t.status !== "waiting_confirm")) return false;
+    try {
+      const r = await api<{ task?: AgentTaskView }>(`/agent/tasks/${encodeURIComponent(t.id)}/pause`, { body: {} });
+      if (r?.task) set({ agentTask: r.task });
+      return true;
+    } catch {
+      return false;
+    }
+  },
+
   async open(id: string) {
     localStorage.setItem("yaren.active", id);
     if (get().activeId !== id) set({ activeId: id, draft: "", ctx: null, reasoning: null });
@@ -113,6 +137,8 @@ export const actions = {
 
   async send(text: string, opts: { capture?: boolean } = {}) {
     if (get().streaming) return;
+    // FAZ C: aktif ajan görevi varken "dur" → görev paused olur (sohbete gönderilmez).
+    if (isAgentPauseCommand(text) && (await actions.pauseAgent())) return;
     let id = get().activeId;
     if (!id) id = (await actions.create({ title: text.slice(0, 60) || "Yeni sohbet" })).id;
     const ctrl = new AbortController();
@@ -155,6 +181,7 @@ export const actions = {
     const id = get().activeId;
     streamCtrl?.abort();
     if (id) await api("/chat/stop", { body: { session: id } }).catch(() => {});
+    await actions.pauseAgent().catch(() => false);
     set({ streaming: false });
   },
 
@@ -238,4 +265,6 @@ function onEvent(ev: string, d: any) {
   // Arka plan sohbeti (zamanlanmış görev / sesli komut): aktif oturumdaysa ekranı tazele
   else if (ev === "chat:done" && d.session === get().activeId) actions.open(d.session).catch(() => {});
   else if (ev === "chat:no_model" && d.session === get().activeId) set({ noModel: { tried: d.tried ?? [] } });
+  // FAZ C: ajan görevi güncellendi → Ada durum satırı sayfa yenilemeden güncellenir
+  else if (ev === "agent:task" && d?.task) set({ agentTask: d.task as AgentTaskView });
 }

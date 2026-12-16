@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, subscribe } from "../api";
 import { actions } from "../actions";
+import { agentActivityText, pickLatestAgentTask } from "../agentActivity";
+import type { AgentTaskView } from "../types";
 import {
   COMPOSER_HELP,
   COMPOSER_LABEL,
@@ -39,6 +41,7 @@ export function Island() {
   const [text, setText] = useState("");
   const [phase, setPhase] = useState(0);
   const [tick, setTick] = useState(0);
+  const [agentTask, setAgentTask] = useState<AgentTaskView | null>(null);
   const areaRef = useRef<HTMLTextAreaElement>(null);
   const dragRef = useRef<{ sx: number; sy: number; wx: number; wy: number } | null>(null);
 
@@ -59,10 +62,20 @@ export function Island() {
       else if (ev === "settings" && d?.island) {
         if (d.island.palette) setPalette(d.island.palette);
         setReduceMotion(d.island.reduceMotion === true);
+      } else if (ev === "agent:task" && d?.task) {
+        // FAZ C: sayfa yenilemeden Ada durum satırını güncelle (SSE)
+        setAgentTask(d.task as AgentTaskView);
       }
     }, () => {});
     api<{ mode?: string }>("/presence/status")
       .then((s) => setPresence(s.mode === "listen" || s.mode === "voice" ? s.mode : "idle"))
+      .catch(() => {});
+    // FAZ C: ilk açılışta mevcut ajan görevi (SSE gelmeden önce de durum satırı doğru olsun)
+    api<{ tasks?: AgentTaskView[] }>("/agent/tasks")
+      .then((r) => {
+        const t = pickLatestAgentTask(Array.isArray(r.tasks) ? r.tasks : []);
+        if (t) setAgentTask(t);
+      })
       .catch(() => {});
     const offMode = window.yaren?.onIslandMode((m) => {
       setExpanded(!!m?.expanded);
@@ -174,6 +187,7 @@ export function Island() {
   const geo = glideMarkGeometry(openForMark, reduceMotion ? 0 : phase);
   const paths = glideMarkPaths(openForMark, null);
   const paletteSwatch = PRESENCE_PALETTES[palette]?.swatch ?? PRESENCE_PALETTES.Graphite.swatch;
+  const activity = agentActivityText(agentTask);
 
   return (
     <div className="island-root" data-expanded={expanded ? "true" : "false"} onKeyDown={onDragKey} tabIndex={-1}>
@@ -212,6 +226,13 @@ export function Island() {
           <span className={`island-icon right ${presence !== "idle" ? "live" : ""}`} aria-hidden="true">
             ■
           </span>
+        </div>
+      )}
+
+      {/* FAZ C: küçük durum satırı — agent:task SSE ile sayfa yenilemeden güncellenir */}
+      {!expanded && activity && (
+        <div className="island-activity" role="status" aria-live="polite" title={activity}>
+          {activity}
         </div>
       )}
 

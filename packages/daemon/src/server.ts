@@ -7,6 +7,7 @@ import { join, normalize } from "node:path";
 import { runAction, validateAction } from "./actions";
 import { installLogCapture } from "./logging";
 import { AgentTasks, runChat } from "./agent";
+import { BriefingService } from "./briefing";
 import { audit, tailAudit } from "./audit";
 import { listSkills, SLASH_COMMANDS } from "./composer";
 import { ALLOWED_HOSTS, ALLOWED_ORIGINS, AUDIT_PATH, CONTEXT_WARN_TOKENS, DATA_DIR, HOST, PORT, UI_DIST, WORKTREE_ROOT } from "./config";
@@ -105,6 +106,15 @@ const deps = { sessions, sec, broadcast, db, proposals };
 const multiruns = new MultiRuns(deps);
 /** FAZ A: yerel ajan görev çekirdeği (dry-run plan → onay → adımlar). */
 const agentTasks = new AgentTasks(broadcast);
+/** FAZ B: sabah brifingi (açılışta veya 08:00'de günde 1 kez; en fazla 3 proaktif mesaj). */
+const briefing = new BriefingService(
+  {
+    getTasks: () => memory.listTasks(),
+    getAgentTasks: () => agentTasks.list(),
+    getPendingApprovals: () => sec.pending().length,
+  },
+  { statePath: join(DATA_DIR, "briefing.json"), broadcast },
+);
 
 /**
  * Arka planda sohbet başlat (zamanlanmış görev, sesli komut). /chat/stream ile aynı yol:
@@ -849,6 +859,7 @@ on("POST", "/snap/test", async (req) => {
 });
 
 /* ---- Ajan görev çekirdeği (FAZ A): dry-run plan → onay → güvenli adımlar ---- */
+on("GET", "/agent/briefing", () => json(briefing.get()));
 on("GET", "/agent/tasks", () => json({ tasks: agentTasks.list() }));
 on("GET", "/agent/tasks/:id", (_r, _u, [id]) => {
   const task = agentTasks.get(id);
@@ -974,6 +985,7 @@ export function start(port = PORT) {
     },
   });
   if (process.env.YAREN_SCHEDULER !== "0") scheduler.run();
+  if (process.env.YAREN_BRIEFING !== "0") briefing.start();
   void startWindowWatcher(); // context-sniffer pencere watcher'ı (KWin betiği + journal) — arka planda ısınır
   console.log(`[daemon] yaren-linux-dive ${VERSION} → http://${HOST}:${server.port}  (veri: ${DATA_DIR})`);
   audit({ model: null, action: "daemon", command: "başlat", result: `pid ${process.pid}` });
@@ -985,6 +997,7 @@ async function shutdown() {
   if (shuttingDown) return;
   shuttingDown = true;
   scheduler.stop();
+  briefing.stop();
   for (const c of sessions.running.values()) c.abort();
   earSess?.cancel();
   earSess = null;

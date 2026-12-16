@@ -158,6 +158,14 @@
   `open` ilk onayda `needs_confirm`+`waiting_confirm`, ikinci onayda açılır. `pause/resume/cancel`; SSE `agent:task`;
   API: `GET/POST /agent/tasks`, `GET /agent/tasks/:id`, `POST /agent/tasks/:id/{confirm,pause,resume,cancel}`.
   Görevler bellekte (kalıcı değil). Test: `agent-core.test.ts`.
+- **Sabah brifingi (FAZ B)**: `briefing.ts` — açılışta veya 08:00'de günde 1 kez (`lastRunDate` kalıcı);
+  bugünün görevleri + yarım kalanlar (paused/interrupted) + onay bekleyenler; en fazla 5 kısa madde;
+  boşken de çalışır. Proaktif mesaj (`briefing` SSE) günde en fazla 3; durum `DATA_DIR/briefing.json`.
+  API `GET /agent/briefing`; kapatma `YAREN_BRIEFING=0`. Test: `briefing.test.ts`.
+- **Ada activity (FAZ C)**: `ui/src/agentActivity.ts` saf metin (`Plan hazır, onayın bekleniyor`,
+  `Çalışıyor: Adım X/Y`, `Bitti`, `Durduruldu`, `Hata`); `Island.tsx` `agent:task` SSE ile sayfa yenilemeden
+  günceller; store/actions `agent:task` dinler; aktif görevde "dur/durdur/stop/duraklat" veya Durdur →
+  `POST /agent/tasks/:id/pause`. Test: `agent-activity.test.ts`.
 - **Hafıza**: `daemon/src/memory.ts` — DATA_DIR/memory.sqlite3, WAL + FTS5 + foreign_keys + busy_timeout 2000;
   tasks / note_files (UNIQUE(task_id,scope_kind,key_path)) / history_entries / note_search; kapsam
   preference/global → task_id=0, task(id) → >0; durumlar active/paused/interrupted/completed;

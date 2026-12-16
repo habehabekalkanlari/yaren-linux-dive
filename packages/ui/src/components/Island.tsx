@@ -64,19 +64,23 @@ export function Island() {
     api<{ state?: string }>("/mascot/status")
       .then((s) => setPresence(mascotStateToPresence(s.state)))
       .catch(() => {});
-    window.yaren?.onIslandMode((m) => {
+    const offMode = window.yaren?.onIslandMode((m) => {
       setExpanded(!!m?.expanded);
       if (!m?.expanded) setMode(null);
     });
-    window.yaren?.onIslandBounds(() => {});
+    const offBounds = window.yaren?.onIslandBounds(() => {});
     const t = setInterval(() => setTick((x) => x + 1), reduceMotion ? 1000 : 90);
-    actions.boot();
     return () => {
       un();
+      offMode?.();
+      offBounds?.();
       clearInterval(t);
       document.body.classList.remove("island");
     };
   }, [reduceMotion]);
+
+  // SSE aboneliği tek: boot() idempotent; burada bir kez açılır, unmount'ta bırakılır.
+  useEffect(() => actions.boot(), []);
 
   useEffect(() => {
     if (reduceMotion) return;
@@ -100,6 +104,18 @@ export function Island() {
     setMode("settings");
     window.yaren?.islandOpenSettings();
   }, []);
+
+  // Esc her ekranda: açık ada ayarları / composer kapanır → hiçbir ekranda kilitlenme yok.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      if (!expanded && !mode) return;
+      e.preventDefault();
+      close();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [expanded, mode, close]);
 
   function submit() {
     const t = text.trim();

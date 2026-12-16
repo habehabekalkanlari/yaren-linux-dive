@@ -14,5 +14,8 @@ packages/ui/dist/
 .DS_Store
 # Yerel kulak model ağırlıkları (setup-venv.sh indirir; repoya girmez, ~17MB)
 packages/daemon/src/voice/model/
+# Yerel Piper ses modeli (repoya girmez; ~/.local/share/piper-voices altında kullanılır)
+*.onnx
+*.onnx.json
 __pycache__/
 *.pyc

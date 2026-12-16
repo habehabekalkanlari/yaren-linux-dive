@@ -23,7 +23,13 @@ export function Settings() {
       </button>
       {open && (
         <div className="fixed inset-0 z-40 bg-black/50 flex items-center justify-center" onClick={() => setOpen(false)}>
-          <div className="card w-[620px] max-h-[85vh] overflow-y-auto p-5 flex flex-col gap-3" onClick={(e) => e.stopPropagation()}>
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Ayarlar"
+            className="card w-[620px] max-h-[85vh] overflow-y-auto p-5 flex flex-col gap-3"
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="flex items-center justify-between">
               <span className="font-medium">Ayarlar</span>
             </div>

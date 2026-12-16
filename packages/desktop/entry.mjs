@@ -75,10 +75,25 @@ function createMain() {
 
 function showWorkspace() {
   mainHiddenByHud = false;
-  hud?.hide({ restore: false });
-  if (!main || main.isDestroyed()) createMain();
-  main.show();
-  main.focus();
+  try {
+    hud?.hide({ restore: false });
+  } catch (e) {
+    console.error(`[desktop] showWorkspace hud.hide: ${e?.message ?? e}`);
+  }
+  try {
+    if (!main || main.isDestroyed()) createMain();
+    if (main.isMinimized()) main.restore();
+    main.show();
+    main.focus();
+    // 3 sn güvenlik ağı: pencere hâlâ görünmüyorsa tekrar göster (geçişte kilitlenme olmasın)
+    setTimeout(() => {
+      try {
+        if (main && !main.isDestroyed() && !main.isVisible()) main.showInactive();
+      } catch {}
+    }, 3000);
+  } catch (e) {
+    console.error(`[desktop] showWorkspace: ${e?.message ?? e}`);
+  }
 }
 
 // HUD açıkken ana pencere arkada kalmaz: gizlenir (tray'de yaşar).

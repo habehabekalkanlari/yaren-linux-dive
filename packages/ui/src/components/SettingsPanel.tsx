@@ -31,6 +31,18 @@ export function SettingsPanel({ initialTab, onClose }: { initialTab?: SettingsTa
   };
   useEffect(refresh, [initialTab]);
 
+  // Esc her ekranda geri: açık ayar paneli kapanır (modal/ada kilitlenmez).
+  useEffect(() => {
+    if (!onClose) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      e.preventDefault();
+      onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
   async function patch(body: Record<string, unknown>) {
     const next = await api<AppSettings>("/settings", { body }).catch(() => null);
     if (next) setCfg(next);
@@ -58,7 +70,7 @@ export function SettingsPanel({ initialTab, onClose }: { initialTab?: SettingsTa
         ))}
         <div className="flex-1" />
         {onClose && (
-          <button className="btn-ghost" onClick={onClose} aria-label="Kapat" title="Kapat">
+          <button className="btn-ghost" onClick={onClose} aria-label="Geri (Esc)" title="Geri (Esc)">
             <IconX size={14} />
           </button>
         )}

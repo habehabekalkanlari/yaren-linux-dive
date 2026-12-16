@@ -54,11 +54,11 @@ export function Hud({ onWorkspace }: { onWorkspace: () => void }) {
       if (e.key !== "Escape") return;
       e.preventDefault();
       if (escAction(running) === "stop") actions.stop();
-      else window.yaren?.hideHud();
+      else onWorkspace(); // Esc: HUD'u gizlemekle kalma → Workspace'e dön (her ekranda geri)
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [running]);
+  }, [running, onWorkspace]);
 
   const go = () => {
     if (!task.trim() || running) return;
@@ -100,7 +100,7 @@ export function Hud({ onWorkspace }: { onWorkspace: () => void }) {
           <button className={running ? "btn-primary" : "btn"} onClick={() => actions.stop()} disabled={!running} title="Durdur (Esc)">
             <IconStop size={14} /> Durdur
           </button>
-          <button className="btn" onClick={onWorkspace} title="Workspace'e Geç">
+          <button className="btn" onClick={onWorkspace} title="Workspace'e Geç (Esc)">
             <IconPanel size={14} /> Workspace'e Geç
           </button>
         </div>

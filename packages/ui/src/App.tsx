@@ -10,6 +10,7 @@ import { MascotDraw } from "./components/MascotDraw";
 import { Sidebar } from "./components/Sidebar";
 import { TopBar } from "./components/TopBar";
 import { Settings } from "./components/Settings";
+import { TRANSITION_TIMEOUT_MS, transitionWatchdog } from "./transitions";
 
 /**
  * Pencereler aynı UI paketini farklı `?mode=` ile açar:
@@ -35,7 +36,27 @@ function Workspace({ hudWindow }: { hudWindow: boolean }) {
 
   useEffect(() => actions.boot(), []);
 
-  const toWorkspace = () => (window.yaren ? window.yaren.showWorkspace() : setHud(false));
+  // HUD → Workspace: ana pencereyi öne al. 3 sn içinde dönüş olmazsa UI takılı kalmasın:
+  // bu pencerede Workspace'i aç ve isteği tekrarla (hiçbir ekranda kilitlenme yok).
+  const toWorkspace = () => {
+    if (!window.yaren) {
+      setHud(false);
+      return;
+    }
+    window.yaren.showWorkspace();
+    const onVis = () => {
+      if (document.visibilityState === "visible") return;
+      cancel();
+      document.removeEventListener("visibilitychange", onVis);
+    };
+    const cancel = transitionWatchdog(() => {
+      document.removeEventListener("visibilitychange", onVis);
+      if (document.visibilityState !== "visible") return; // HUD penceresi zaten gizlendi → dönüş tamam
+      setHud(false); // Güvenlik ağı: aynı pencerede Workspace'e dön
+      window.yaren?.showWorkspace();
+    }, TRANSITION_TIMEOUT_MS);
+    document.addEventListener("visibilitychange", onVis);
+  };
   const toHud = () => setHud(true); // Electron'da Super+Space ayrı HUD penceresini açar; tarayıcıda yerinde geçiş
 
   if (hud) return <Hud onWorkspace={toWorkspace} />;

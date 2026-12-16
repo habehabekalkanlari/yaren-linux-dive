@@ -8,16 +8,45 @@ export class ApiError extends Error {
   }
 }
 
-export async function api<T = any>(path: string, opts: { method?: string; body?: unknown; signal?: AbortSignal } = {}): Promise<T> {
-  const r = await fetch(BASE + path, {
-    method: opts.method ?? (opts.body !== undefined ? "POST" : "GET"),
-    headers: opts.body !== undefined ? { "content-type": "application/json" } : undefined,
-    body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
-    signal: opts.signal,
-  });
-  const data = await r.json().catch(() => ({}));
-  if (!r.ok && !(data && typeof data === "object" && "ok" in data)) throw new ApiError(r.status, data?.error ?? `HTTP ${r.status}`);
-  return data as T;
+/** Varsayılan istek zaman aşımı: daemon yanıt vermezse UI sonsuza kadar beklemez (donma yok). */
+export const API_TIMEOUT_MS = 8000;
+
+export async function api<T = any>(
+  path: string,
+  opts: { method?: string; body?: unknown; signal?: AbortSignal; timeoutMs?: number } = {},
+): Promise<T> {
+  const timeoutMs = opts.timeoutMs ?? API_TIMEOUT_MS;
+  const ctrl = new AbortController();
+  let timedOut = false;
+  const timer =
+    timeoutMs > 0
+      ? setTimeout(() => {
+          timedOut = true;
+          ctrl.abort();
+        }, timeoutMs)
+      : null;
+  const onAbort = () => ctrl.abort();
+  if (opts.signal) {
+    if (opts.signal.aborted) ctrl.abort();
+    else opts.signal.addEventListener("abort", onAbort, { once: true });
+  }
+  try {
+    const r = await fetch(BASE + path, {
+      method: opts.method ?? (opts.body !== undefined ? "POST" : "GET"),
+      headers: opts.body !== undefined ? { "content-type": "application/json" } : undefined,
+      body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+      signal: ctrl.signal,
+    });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok && !(data && typeof data === "object" && "ok" in data)) throw new ApiError(r.status, data?.error ?? `HTTP ${r.status}`);
+    return data as T;
+  } catch (e) {
+    if (timedOut) throw new ApiError(0, "zaman aşımı — sunucu yanıt vermedi");
+    throw e;
+  } finally {
+    if (timer) clearTimeout(timer);
+    opts.signal?.removeEventListener("abort", onAbort);
+  }
 }
 
 export type SseHandler = (event: string, data: any) => void;

@@ -1,8 +1,8 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { actions } from "../actions";
 import { useStore } from "../store";
 import type { Session } from "../types";
-import { IconBranch, IconChat, IconTrash } from "./Icons";
+import { IconBranch, IconChat, IconCheck, IconTrash, IconX } from "./Icons";
 
 const dayKey = (t: number) => new Date(t).toDateString();
 function dayLabel(t: number) {
@@ -22,6 +22,8 @@ const hhmm = (t: number) => new Date(t).toLocaleTimeString("tr-TR", { hour: "2-d
 export function HistoryList() {
   const history = useStore((s) => s.history);
   const activeId = useStore((s) => s.activeId);
+  // Satır içi onay — tarayıcı confirm() modalı renderer'ı bloklamaz.
+  const [askId, setAskId] = useState<string | null>(null);
   const groups = useMemo(() => {
     const m = new Map<string, Session[]>();
     for (const s of history) {
@@ -48,16 +50,32 @@ export function HistoryList() {
               <span className="truncate flex-1">{s.title}</span>
               {!!s.pending && <span className="text-[11px] text-muted">{s.pending} öneri</span>}
               <span className="mono text-[11px] text-muted shrink-0">{hhmm(s.finished_at ?? s.updated_at)}</span>
-              <button
-                className="hidden group-hover:inline-flex text-muted hover:text-text"
-                title="Bu görevi sil (sadece bu oturum + diff'i)"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  if (confirm(`"${s.title}" silinsin mi?\nSadece bu görevin oturumu ve diff'i silinir; worktree deposu ve diğer görevler kalır.`)) actions.remove(s.id);
-                }}
-              >
-                <IconTrash size={13} />
-              </button>
+              {askId === s.id ? (
+                <span className="inline-flex items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
+                  <span className="text-[11px] text-text">Sil?</span>
+                  <button
+                    className="text-muted hover:text-text"
+                    title="Evet, sil (sadece bu oturum + diff)"
+                    onClick={() => {
+                      setAskId(null);
+                      actions.remove(s.id);
+                    }}
+                  >
+                    <IconCheck size={13} />
+                  </button>
+                  <button className="text-muted hover:text-text" title="Vazgeç" onClick={() => setAskId(null)}>
+                    <IconX size={13} />
+                  </button>
+                </span>
+              ) : (
+                <button
+                  className="hidden group-hover:inline-flex text-muted hover:text-text"
+                  title="Bu görevi sil (sadece bu oturum + diff'i)"
+                  onClick={(e) => (e.stopPropagation(), setAskId(s.id))}
+                >
+                  <IconTrash size={13} />
+                </button>
+              )}
             </div>
           ))}
         </div>

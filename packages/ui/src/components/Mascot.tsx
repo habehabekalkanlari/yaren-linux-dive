@@ -127,13 +127,14 @@ export function Mascot() {
       () => {},
     );
     window.yaren?.mascotBounds();
-    window.yaren?.onMascotBounds((b) => {
+    const offBounds = window.yaren?.onMascotBounds((b) => {
       if (b) setBounds(b);
     });
     const t = setInterval(() => setTick((x) => x + 1), 250); // fare durunca animasyon devam etsin
     return () => {
       alive = false;
       un();
+      offBounds?.(); // IPC dinleyicisi remount'ta birikmesin
       clearInterval(t);
       if (speechTimer.current) clearTimeout(speechTimer.current);
       if (subTimer.current) clearTimeout(subTimer.current);
@@ -168,11 +169,10 @@ export function Mascot() {
   const talking = !!speech;
 
   function greet() {
+    // Ses: Piper TTS (tek kuyruk). "Merhaba abi" tek cümle → tek sentez + tek oynatım, kesilmeden.
+    // UI thread bloklanmaz (ses daemon'da ayrı süreçte üretilir/oynatılır).
     if (settings.sound) {
-      try {
-        const a = new Audio("merhaba-abi.wav");
-        void a.play().catch(() => {});
-      } catch {}
+      api("/tts/say", { body: { text: GREETING } }).catch(() => {});
     }
     showSpeech(GREETING); // tek yerde: balonda (altta altyazı tekrarı yok)
   }

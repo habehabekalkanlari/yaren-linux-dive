@@ -56,6 +56,7 @@ import {
 } from "./onboarding";
 import { SPEC_TIMING, predictSpeculativeIntent, preparePlan, speculativePrewarmEnabled } from "./speculation";
 import { classifyConfirmationReply } from "./safety";
+import { cancelTts, setTtsEmitter, setTtsMuted, speakTts, ttsStatus } from "./tts";
 
 const VERSION = "0.1.0";
 const db = openDb();
@@ -67,6 +68,7 @@ const broadcast = (ev: string, data: unknown) => {
   for (const s of subscribers) s(ev, data);
 };
 setMascotEmitter(broadcast); // maskot olayları (mascot:state / say / draw / cursor) /events'e gider
+setTtsEmitter(broadcast); // Piper TTS olayları (tts:start / sentence / done / cancel / error) /events'e gider
 const sec = new Security(db, broadcast);
 const sessions = new Sessions(db, broadcast);
 const proposals = new Proposals(db, broadcast);
@@ -251,6 +253,8 @@ const settings = () => {
     mascot: mascotSettings(saved.mascot),
   };
 };
+// Ses ayarı kapalıysa Piper sessiz kalır (eSpeak yok; sessizlik = hiçbir ses çıkmaz).
+setTtsMuted(settings().mascot.sound === false);
 
 /** Parmak şıklatma: ayar açıksa mikrofon dinlenir; varsayılan KAPALI. */
 const snap = new SnapFeature({ sec, enabled: () => settings().snapEnabled === true });
@@ -572,7 +576,23 @@ on("POST", "/mascot/stop", () => {
   stopCursorFeed();
   setMascotState("sleep");
   mascotSay("durdu abi");
+  cancelTts("durduruldu"); // killswitch: çalan ses de kesilir
   return json({ ok: true, state: "sleep" });
+});
+
+/* ---- Piper TTS (tek ses motoru; eSpeak yok, model yoksa hata) ---- */
+on("GET", "/tts/status", () => json(ttsStatus()));
+on("POST", "/tts/say", async (req) => {
+  const b = await body(req);
+  const text = typeof b.text === "string" ? b.text : "";
+  if (!text.trim()) return bad("Metin boş");
+  const r = speakTts(text);
+  if (!r.ok) return json({ ok: false, error: r.error }, 503);
+  return json(r);
+});
+on("POST", "/tts/stop", () => {
+  cancelTts("kullanıcı");
+  return json({ ok: true });
 });
 
 /* ---- sohbet ---- */
@@ -710,6 +730,7 @@ on("POST", "/settings", async (req) => {
     if (typeof m.enabled === "boolean") nm.enabled = m.enabled;
     if (typeof m.hidden === "boolean") nm.hidden = m.hidden;
     if (typeof m.sound === "boolean") nm.sound = m.sound;
+    if (typeof m.sound === "boolean") setTtsMuted(m.sound === false);
     if (typeof m.size === "number" && Number.isFinite(m.size)) nm.size = Math.max(48, Math.min(192, Math.round(m.size)));
     if (typeof m.x === "number" && Number.isFinite(m.x)) nm.x = Math.round(m.x);
     if (m.x === null) nm.x = null;

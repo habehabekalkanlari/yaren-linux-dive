@@ -5,16 +5,37 @@ import type { ActiveWindow, Message, Mode, ModelEntry, Session } from "./types";
 
 let streamCtrl: AbortController | null = null;
 
+// TEK SSE aboneliği: boot() kaç kez çağrılırsa çağrılsın (StrictMode, ada, workspace)
+// yeni bağlantı/listener/timer açılmaz; referans sayımıyla son çağıran kapanınca durur.
+let bootRefs = 0;
+let bootStop: (() => void) | null = null;
+
 export const actions = {
   boot() {
-    return subscribe(onEvent, (up) => {
-      set({ connected: up });
-      if (up) {
-        actions.refreshSessions().catch(() => {});
-        actions.refreshModels();
-        api("/settings").then((s) => set({ hotkey: s.hotkey })).catch(() => {});
-      }
-    });
+    bootRefs++;
+    if (!bootStop) {
+      const stop = subscribe(onEvent, (up) => {
+        set({ connected: up });
+        if (up) {
+          actions.refreshSessions().catch(() => {});
+          actions.refreshModels();
+          api("/settings").then((s) => set({ hotkey: s.hotkey })).catch(() => {});
+        }
+      });
+      bootStop = () => {
+        try {
+          stop();
+        } catch {}
+        bootStop = null;
+      };
+    }
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      bootRefs = Math.max(0, bootRefs - 1);
+      if (bootRefs === 0) bootStop?.();
+    };
   },
 
   async refreshSessions() {

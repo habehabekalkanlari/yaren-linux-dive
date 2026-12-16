@@ -18,6 +18,8 @@ export function MemoryTab() {
   const [scope, setScope] = useState<"preference" | "global" | "task">("global");
   const [taskId, setTaskId] = useState(1);
   const [msg, setMsg] = useState("");
+  // Satır içi düzenleme — window.prompt (renderer'ı bloklayan modal) kullanılmaz.
+  const [edit, setEdit] = useState<{ id: number; content: string } | null>(null);
 
   const refresh = () => {
     api<{ tasks: MTask[] }>("/memory/tasks").then((r) => setTasks(r.tasks ?? [])).catch(() => {});
@@ -47,9 +49,12 @@ export function MemoryTab() {
     if (!q.trim()) return setSearch(null);
     setSearch((await api<{ notes: MNote[] }>(`/memory/search?q=${encodeURIComponent(q.trim())}`).catch(() => ({ notes: [] }))).notes ?? []);
   };
-  const editNote = (n: MNote) => {
-    const next = window.prompt("Not içeriği", n.content);
-    if (next !== null) run(() => api(`/memory/notes/${n.id}`, { method: "PATCH", body: { content: next } }));
+  const editNote = (n: MNote) => setEdit({ id: n.id, content: n.content });
+  const saveEdit = () => {
+    const cur = edit;
+    if (!cur) return;
+    setEdit(null);
+    run(() => api(`/memory/notes/${cur.id}`, { method: "PATCH", body: { content: cur.content } }));
   };
   const forgetNote = (id: number) => run(() => api(`/memory/notes/${id}`, { method: "DELETE" }));
   const clearScope = () => run(() => api("/memory/notes/clear", { body: { scope, taskId: scope === "task" ? taskId : 0 } }));
@@ -104,9 +109,32 @@ export function MemoryTab() {
           <div key={n.id} className="flex items-start gap-2 text-[12px]">
             <span className="mono text-muted shrink-0">{n.scope_kind}{n.task_id ? `#${n.task_id}` : ""}</span>
             <span className="mono shrink-0">{n.key_path}</span>
-            <span className="flex-1 truncate" title={n.content}>{n.content}</span>
-            <button className="btn-ghost" onClick={() => editNote(n)}>Düzenle</button>
-            <button className="btn-ghost" onClick={() => forgetNote(n.id)}>Unut</button>
+            {edit?.id === n.id ? (
+              <>
+                <input
+                  className="input flex-1"
+                  value={edit.content}
+                  onChange={(e) => setEdit({ id: n.id, content: e.target.value })}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") saveEdit();
+                    if (e.key === "Escape") {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setEdit(null);
+                    }
+                  }}
+                  aria-label="Not içeriği"
+                />
+                <button className="btn-ghost" onClick={saveEdit}>Kaydet</button>
+                <button className="btn-ghost" onClick={() => setEdit(null)}>İptal</button>
+              </>
+            ) : (
+              <>
+                <span className="flex-1 truncate" title={n.content}>{n.content}</span>
+                <button className="btn-ghost" onClick={() => editNote(n)}>Düzenle</button>
+                <button className="btn-ghost" onClick={() => forgetNote(n.id)}>Unut</button>
+              </>
+            )}
           </div>
         ))}
         {!shown.length && <span className="text-[12px] text-muted">Not yok.</span>}

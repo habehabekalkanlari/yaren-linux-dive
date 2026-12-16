@@ -85,7 +85,12 @@ export class QuakeHud {
     // Odak HUD'a geçmeden önce kullanıcının penceresini daemon'a hatırlat (en fazla 600ms bekle)
     if (!wasOpen) {
       await Promise.race([
-        fetch("http://127.0.0.1:4096/window/remember", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" }).catch(() => {}),
+        fetch("http://127.0.0.1:4096/window/remember", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: "{}",
+          signal: AbortSignal.timeout(500), // askıda fetch kalmasın (UI geçişi beklemesin)
+        }).catch(() => {}),
         new Promise((r) => setTimeout(r, 600)),
       ]);
     }

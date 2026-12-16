@@ -12,6 +12,7 @@ import {
 } from "../../ui/src/mascotLogic";
 import { inkDurationMs } from "../../ui/src/spatialInk";
 import { run, which } from "./desktop";
+import { speakTts } from "./tts";
 
 /**
  * Maskot (FAZ 3) — daemon tarafı: durum, altyazı, çizim komutları ve KWin imleç akışı.
@@ -78,6 +79,13 @@ export function mascotSay(text: string): { ok: true; text: string } | { ok: fals
   if (!full) return { ok: false, error: "Metin boş" };
   const short = shortenSubtitle(full);
   console.log(`[mascot] cevap: ${full}`);
+  // Ses: Piper TTS (eSpeak yok). Yeni cevap önceki sesi iptal eder (tek kuyruk).
+  // Testlerde otomatik konuşmayı kapatmak için YAREN_TTS=0.
+  if (process.env.YAREN_TTS !== "0") {
+    try {
+      speakTts(full);
+    } catch {}
+  }
   lastText = short;
   bcast("mascot:say", { text: short, at: Date.now() });
   return { ok: true, text: short };

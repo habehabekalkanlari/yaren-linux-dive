@@ -8,7 +8,7 @@ declare global {
       showWorkspace(): void;
       hideHud(): void;
       setHotkey(accel: string): void;
-      onHotkeyStatus(cb: (s: { accel: string; ok: boolean; via: string }) => void): void;
+      onHotkeyStatus(cb: (s: { accel: string; ok: boolean; via: string }) => void): () => void;
       // FAZ 3 maskot köprüsü (dar; işler ana süreçte)
       mascotHide(): void;
       mascotShow(): void;
@@ -18,7 +18,7 @@ declare global {
       mascotSound(on: boolean): void;
       mascotStop(): void;
       mascotBounds(): void;
-      onMascotBounds(cb: (b: { x: number; y: number; width: number; height: number } | null) => void): void;
+      onMascotBounds(cb: (b: { x: number; y: number; width: number; height: number } | null) => void): () => void;
       mascotDrawShow(): void;
       // Ada (Floating Island) köprüsü
       islandComposer(open: boolean): void;
@@ -29,8 +29,8 @@ declare global {
       islandDragCancel(): void;
       islandPreset(preset: string): void;
       islandBounds(): void;
-      onIslandBounds(cb: (b: { x: number; y: number; width: number; height: number; expanded: boolean } | null) => void): void;
-      onIslandMode(cb: (m: { expanded: boolean }) => void): void;
+      onIslandBounds(cb: (b: { x: number; y: number; width: number; height: number; expanded: boolean } | null) => void): () => void;
+      onIslandMode(cb: (m: { expanded: boolean }) => void): () => void;
     };
   }
 }

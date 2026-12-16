@@ -20,6 +20,8 @@ export async function startDaemon(opts: { port: number; providerPorts: [number, 
       YAREN_DATA_DIR: data,
       YAREN_WORKTREE_ROOT: worktreeRoot,
       YAREN_PROVIDER_PORTS: opts.providerPorts.join(","),
+      // Testlerde otomatik Piper konuşması kapalı (gerçek ses çıkmaz; tts.test.ts kendi sahte binlerini kullanır)
+      YAREN_TTS: "0",
       ...opts.env,
     },
   });

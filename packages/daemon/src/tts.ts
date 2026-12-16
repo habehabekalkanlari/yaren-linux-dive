@@ -13,6 +13,8 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 
 export const PIPER_DEFAULT_MODEL = join(homedir(), ".local/share/piper-voices/tr_TR-dfki-medium.onnx");
+/** Dedicated venv (protobuf pinned); the system "piper-tts" is not used. */
+export const PIPER_VENV_BIN = join(homedir(), ".local/share/yaren/piper-venv/bin/piper");
 export const PIPER_DEFAULT_OUT = "/tmp/yaren.wav";
 export const TTS_SENTENCE_PAUSE_MS = 250;
 export const TTS_MAX_SENTENCE_CHARS = 420;
@@ -147,7 +149,7 @@ export class PiperTts {
   }
 
   bin(): string | null {
-    return resolveBin(this.opts.piperBin, "YAREN_PIPER_BIN", this.env(), ["piper-tts"]);
+    return resolveBin(this.opts.piperBin, "YAREN_PIPER_BIN", this.env(), [PIPER_VENV_BIN]);
   }
 
   player(): string | null {

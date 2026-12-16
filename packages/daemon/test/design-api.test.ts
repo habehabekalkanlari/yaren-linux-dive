@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { startDaemon, type Daemon } from "./helpers";
 
 const PORTS: [number, number, number] = [14470, 14471, 14472];
-const OFF = { YAREN_PROVIDER_PORTS: "1,1,1", YAREN_SCHEDULER: "0", YAREN_MASCOT_CURSOR: "0", YAREN_VOICE_PREWARM: "0" };
+const OFF = { YAREN_PROVIDER_PORTS: "1,1,1", YAREN_SCHEDULER: "0", YAREN_VOICE_PREWARM: "0" };
 const postJson = (base: string, path: string, body: unknown) =>
   fetch(base + path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
 
@@ -40,10 +40,10 @@ describe("Tasarım — daemon API: ayarlar, yetenekler, onboarding", () => {
   }, 30_000);
 });
 
-describe("Tasarım — daemon API: onay yanıtı, speculation, çizim süresi", () => {
+describe("Tasarım — daemon API: onay yanıtı, speculation", () => {
   let d: Daemon;
 
-  test("onay sınıflandırıcı; speculation yalnız hazırlık; çizim SpatialInk süresiyle gelir", async () => {
+  test("onay sınıflandırıcı; speculation yalnız hazırlık", async () => {
     d = await startDaemon({ port: PORTS[2], providerPorts: PORTS, env: { ...OFF } });
     try {
       expect(await (await postJson(d.base, "/confirm/reply", { text: "evet" })).json()).toEqual({ intent: "approve" });
@@ -59,12 +59,6 @@ describe("Tasarım — daemon API: onay yanıtı, speculation, çizim süresi", 
       const q = await (await postJson(d.base, "/speculation/predict", { text: "what time is it?" })).json();
       expect(q.intent).toMatchObject({ intent: "none", reason: "question" });
       expect(q.prepare).toEqual({ kind: "none" });
-
-      const draw = await (await postJson(d.base, "/mascot/draw", { kind: "ring", x: 100, y: 120 })).json();
-      expect(draw.ok).toBe(true);
-      const draws = await (await fetch(`${d.base}/mascot/draws`)).json();
-      const got = draws.draws.find((x: any) => x.id === draw.id);
-      expect(got.durationMs).toBe(Math.round((0.34 + 104 / 950) * 1000)); // 2r=52 → (52+52)/950
     } finally {
       await d.stop();
     }

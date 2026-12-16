@@ -99,17 +99,10 @@ export function glideLineLengths(energy: readonly number[] | null | undefined, o
   });
 }
 
-/** Kulak (Earlybird) olayı → Presence durumu. Maskot durumlarından ayrıdır. */
+/** Kulak (Earlybird) olayı → Presence durumu. */
 export function earEventToPresence(ev: string): PresenceMode {
   if (ev === "ready") return "listen";
   if (ev === "update") return "voice";
-  return "idle";
-}
-
-/** Maskot durumu → Presence durumu (ada göstergesi maskot durumunu yansıtır). */
-export function mascotStateToPresence(state: string | null | undefined): PresenceMode {
-  if (state === "listening") return "listen";
-  if (state === "working") return "voice";
   return "idle";
 }
 

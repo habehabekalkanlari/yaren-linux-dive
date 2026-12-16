@@ -5,8 +5,6 @@ import { DashboardWall } from "./components/DashboardWall";
 import { Drawer } from "./components/Drawer";
 import { Hud } from "./components/Hud";
 import { Island } from "./components/Island";
-import { Mascot } from "./components/Mascot";
-import { MascotDraw } from "./components/MascotDraw";
 import { Sidebar } from "./components/Sidebar";
 import { TopBar } from "./components/TopBar";
 import { Settings } from "./components/Settings";
@@ -16,13 +14,10 @@ import { TRANSITION_TIMEOUT_MS, transitionWatchdog } from "./transitions";
  * Pencereler aynı UI paketini farklı `?mode=` ile açar:
  *  - (yok): Workspace (sol ağaç + sohbet + çekmece)
  *  - hud: Dive HUD (yüzen kapsül)
- *  - mascot: FAZ 3 maskot penceresi
- *  - draw: FAZ 3 şeffaf çizim katmanı (halka / kutu / ok)
+ *  - island: Ada (Floating Island)
  */
 export function App() {
   const mode = new URLSearchParams(location.search).get("mode");
-  if (mode === "mascot") return <Mascot />;
-  if (mode === "draw") return <MascotDraw />;
   if (mode === "island") return <Island />;
   return <Workspace hudWindow={mode === "hud"} />;
 }

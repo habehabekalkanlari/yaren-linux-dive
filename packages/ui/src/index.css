@@ -38,8 +38,6 @@
   body.hud {
     background: transparent;
   }
-  body.mascot,
-  body.draw,
   body.island {
     background: transparent;
   }
@@ -113,250 +111,6 @@
 }
 .xterm-viewport {
   background-color: #171717 !important;
-}
-
-/* ---------------- FAZ 3: Maskot ---------------- */
-.mascot-root {
-  position: fixed;
-  inset: 0;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 2px;
-  padding: 2px 0 3px;
-  background: transparent;
-  user-select: none;
-  -webkit-user-select: none;
-  overflow: hidden;
-}
-.mascot-bubble {
-  flex: none;
-  min-height: 24px;
-  max-width: 96%;
-  padding: 3px 12px;
-  border-radius: 14px;
-  background: #2c2c2c;
-  border: 1px solid #383838;
-  color: #ebebeb;
-  font-size: 13px;
-  font-weight: 600;
-  line-height: 1.25;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  opacity: 0;
-  transform: translateY(4px) scale(0.94);
-  transition: opacity 0.15s ease, transform 0.15s ease;
-  pointer-events: none;
-  position: relative;
-}
-.mascot-bubble.show {
-  opacity: 1;
-  transform: none;
-}
-.mascot-bubble::after {
-  content: "";
-  position: absolute;
-  left: 50%;
-  top: 100%;
-  transform: translateX(-50%);
-  border: 6px solid transparent;
-  border-top-color: #2c2c2c;
-}
-.mascot-frame {
-  position: relative;
-  flex: none;
-  border-radius: 22px;
-  display: grid;
-  place-items: center;
-  cursor: grab;
-  touch-action: none;
-  --led: #ff7b00;
-}
-.mascot-frame.dragging {
-  cursor: grabbing;
-}
-.mascot-glass {
-  position: absolute;
-  inset: 0;
-  border-radius: 22px;
-  background: rgba(32, 32, 32, 0.72);
-  border: 1px solid #383838;
-  backdrop-filter: blur(10px);
-  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.38);
-}
-.robot-svg {
-  position: relative;
-  width: 100%;
-  height: 100%;
-  padding: 5%;
-  box-sizing: border-box;
-  transition: transform 0.12s ease-out;
-  transform-origin: 50% 62%;
-}
-.robot-led {
-  fill: var(--led);
-  transition: fill 0.2s ease;
-  transform-box: fill-box;
-  transform-origin: center;
-}
-.robot-glow {
-  fill: var(--led);
-  opacity: 0.22;
-  transition: fill 0.2s ease;
-  transform-box: fill-box;
-  transform-origin: center;
-}
-.robot-mouth-closed,
-.robot-mouth-open {
-  fill: var(--led);
-  transition: fill 0.2s ease;
-}
-.robot-mouth-open {
-  opacity: 0;
-}
-.robot-eyes {
-  transition: transform 0.1s linear;
-}
-.robot-sleep-eyes {
-  opacity: 0;
-  transition: opacity 0.2s ease;
-}
-.mascot-frame:not(.paused):not(.dragging) {
-  animation: mascot-breathe 3.2s ease-in-out infinite;
-}
-.mascot-frame[data-state="idle"] .robot-led {
-  animation: mascot-blink 4.2s infinite;
-}
-.mascot-frame[data-state="error"] .robot-led {
-  animation: mascot-err 1s ease-in-out infinite;
-}
-.led-scan {
-  position: absolute;
-  top: 36%;
-  left: 11%;
-  right: 11%;
-  height: 2px;
-  border-radius: 999px;
-  background: linear-gradient(90deg, transparent, var(--led), transparent);
-  filter: drop-shadow(0 0 3px var(--led));
-  opacity: 0;
-  pointer-events: none;
-}
-.mascot-frame[data-led="scan"] .led-scan {
-  opacity: 1;
-  animation: mascot-scan 1.8s ease-in-out infinite alternate;
-}
-.led-orbit {
-  position: absolute;
-  inset: -5px;
-  border-radius: 26px;
-  border: 2px solid transparent;
-  border-top-color: var(--led);
-  filter: drop-shadow(0 0 4px var(--led));
-  opacity: 0;
-  pointer-events: none;
-}
-.mascot-frame[data-led="spin"] .led-orbit {
-  opacity: 1;
-  animation: mascot-orbit 1.1s linear infinite;
-}
-.mascot-frame[data-led="blink"] .robot-led,
-.mascot-frame[data-led="blink"] .robot-glow {
-  animation: mascot-led-pulse 0.5s ease-in-out infinite;
-}
-.mascot-frame[data-led="off"] .robot-led,
-.mascot-frame[data-led="off"] .robot-glow {
-  opacity: 0;
-}
-.mascot-frame[data-led="off"] .robot-sleep-eyes {
-  opacity: 1;
-}
-.mascot-frame[data-led="off"] .robot-mouth-closed {
-  fill: #383838;
-}
-.mascot-frame.paused *,
-.mascot-frame.paused {
-  animation-play-state: paused !important;
-}
-.mascot-frame.talking .robot-mouth-closed {
-  animation: mascot-mouth-close 0.24s infinite;
-}
-.mascot-frame.talking .robot-mouth-open {
-  animation: mascot-mouth-open 0.24s infinite;
-}
-.mascot-frame.talking .robot-antenna {
-  animation: mascot-antenna 0.3s infinite ease-in-out;
-}
-.mascot-subtitle {
-  flex: 1 1 auto;
-  max-width: 96%;
-  min-height: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 0 8px;
-  color: #ebebeb;
-  font-size: 15px;
-  font-weight: 600;
-  line-height: 1.2;
-  text-align: center;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  background: rgba(32, 32, 32, 0.82);
-  border: 1px solid #383838;
-  border-radius: 10px;
-  opacity: 0;
-  transition: opacity 0.15s ease;
-  pointer-events: none;
-}
-.mascot-subtitle.show {
-  opacity: 1;
-}
-.draw-layer {
-  position: fixed;
-  inset: 0;
-  width: 100vw;
-  height: 100vh;
-  pointer-events: none;
-  background: transparent;
-}
-@keyframes mascot-breathe {
-  0%, 100% { transform: translateY(0); }
-  50% { transform: translateY(-1.5px); }
-}
-@keyframes mascot-blink {
-  0%, 92%, 100% { transform: scaleY(1); }
-  96% { transform: scaleY(0.12); }
-}
-@keyframes mascot-led-pulse {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.35; }
-}
-@keyframes mascot-err {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.55; }
-}
-@keyframes mascot-scan {
-  from { transform: translateX(-105%); }
-  to { transform: translateX(105%); }
-}
-@keyframes mascot-orbit {
-  from { transform: rotate(0deg); }
-  to { transform: rotate(360deg); }
-}
-@keyframes mascot-mouth-close {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0; }
-}
-@keyframes mascot-mouth-open {
-  0%, 100% { opacity: 0; }
-  50% { opacity: 1; }
-}
-@keyframes mascot-antenna {
-  0%, 100% { transform: rotate(0deg); }
-  50% { transform: rotate(-8deg); }
 }
 
 /* ---------------- Cloudglide dashboard tasarımı (sadece görsel) ----------------
@@ -505,17 +259,71 @@
   text-align: center;
   color: #9a9a9a;
 }
+.chat-greet-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 4px;
+}
 .chat-empty-mark {
   display: grid;
   place-items: center;
   width: 64px;
   height: 64px;
+  padding: 0;
   border-radius: 20px;
   background: rgba(19, 19, 21, 0.72);
   border: 0.75px solid rgba(255, 255, 255, 0.12);
   box-shadow: 0 8px 16px #150d161c, 0 2px 4px #10081522, inset 0 0 0 0.6px #ffffff2a;
   backdrop-filter: blur(14px);
-  margin-bottom: 4px;
+  color: inherit;
+  cursor: pointer;
+  transition: transform 0.18s ease, border-color 0.18s ease;
+}
+.chat-empty-mark:hover {
+  transform: translateY(-1px) scale(1.03);
+  border-color: rgba(255, 255, 255, 0.26);
+}
+.chat-empty-mark:active {
+  transform: scale(0.98);
+}
+.chat-greet-bubble {
+  position: absolute;
+  bottom: calc(100% + 10px);
+  left: 50%;
+  transform: translateX(-50%);
+  white-space: nowrap;
+  padding: 6px 12px;
+  border-radius: 14px;
+  background: #2c2c2c;
+  border: 1px solid #383838;
+  color: #ebebeb;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.25;
+  box-shadow: 0 8px 18px rgba(0, 0, 0, 0.35);
+  animation: chat-greet-in 0.18s ease-out;
+  pointer-events: none;
+}
+.chat-greet-bubble::after {
+  content: "";
+  position: absolute;
+  top: 100%;
+  left: 50%;
+  transform: translateX(-50%);
+  border: 6px solid transparent;
+  border-top-color: #2c2c2c;
+}
+@keyframes chat-greet-in {
+  from {
+    opacity: 0;
+    transform: translateX(-50%) translateY(4px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(-50%);
+  }
 }
 .chat-empty .greet {
   color: #f4f1ec;
@@ -679,6 +487,9 @@
 }
 @media (prefers-reduced-motion: reduce) {
   .glide-mark.live rect {
+    animation: none;
+  }
+  .chat-greet-bubble {
     animation: none;
   }
 }

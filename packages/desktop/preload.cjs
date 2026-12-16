@@ -14,17 +14,6 @@ contextBridge.exposeInMainWorld("yaren", {
   hideHud: () => ipcRenderer.send("yaren:hide-hud"),
   setHotkey: (accel) => ipcRenderer.send("yaren:set-hotkey", String(accel)),
   onHotkeyStatus: (cb) => onIpc("yaren:hotkey-status", cb),
-  // Maskot (FAZ 3): dar köprü; tüm işler ana süreçte.
-  mascotHide: () => ipcRenderer.send("yaren:mascot-hide"),
-  mascotShow: () => ipcRenderer.send("yaren:mascot-show"),
-  mascotMenu: () => ipcRenderer.send("yaren:mascot-menu"),
-  mascotMove: (x, y) => ipcRenderer.send("yaren:mascot-move", { x: Number(x), y: Number(y) }),
-  mascotSize: (size) => ipcRenderer.send("yaren:mascot-size", Number(size)),
-  mascotSound: (on) => ipcRenderer.send("yaren:mascot-sound", !!on),
-  mascotStop: () => ipcRenderer.send("yaren:mascot-stop"),
-  mascotBounds: () => ipcRenderer.send("yaren:mascot-bounds"),
-  onMascotBounds: (cb) => onIpc("yaren:mascot-bounds", cb),
-  mascotDrawShow: () => ipcRenderer.send("yaren:mascot-draw-show"),
   // Ada (Floating Island) köprüsü — dar; işler ana süreçte
   islandComposer: (open) => ipcRenderer.send("yaren:island-composer", !!open),
   islandOpenSettings: () => ipcRenderer.send("yaren:island-open-settings"),

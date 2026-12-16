@@ -8,7 +8,7 @@ import { QuakeHud } from "./quake-mode.mjs";
 import { onHudHide, onHudShow } from "./hud-policy.mjs";
 import { createTray } from "./tray.mjs";
 import { installDesktopLog } from "./log.mjs";
-import { MascotController, watchDaemonEvents } from "./mascot.mjs";
+import { watchDaemonEvents } from "./daemon-events.mjs";
 import { IslandController } from "./island.mjs";
 
 // Masaüstü logları daemon ile aynı dosyaya: ~/.local/share/yaren-linux-dive/logs/yaren.log
@@ -41,7 +41,6 @@ let daemonChild = null;
 let main = null;
 let hud = null;
 let trayApi = null;
-let mascot = null;
 let island = null;
 let stopEventWatch = null;
 let hotkey = "Super+Space"; // Alt+Space KRunner ile çakışır
@@ -161,17 +160,9 @@ app.whenReady().then(async () => {
     onCreate: (w) => hardenContents(w.webContents),
   });
   hud.register(hotkey, () => island?.toggleComposer());
-  // Maskot (FAZ 3): ayarlar açık ve gizli değilse açılışta görünür (96x96, sağ-alt köşe).
-  mascot = new MascotController({
-    url: `${DAEMON}/`,
-    preload,
-    initial: s.mascot,
-    onCreate: (w) => hardenContents(w.webContents),
-  });
   island.show(); // ada açılışta bottomCenter'da (varsayılan preset)
-  // Çizim olayı gelince şeffaf çizim katmanını göster; izin beklenirken ada sürüklenemez.
+  // İzin beklenirken ada sürüklenemez (daemon /events akışı).
   stopEventWatch = watchDaemonEvents((ev, data) => {
-    if (ev === "mascot:draw") mascot?.showDraw();
     if (ev === "permission") island?.setPendingConfirmation(true);
     if (ev === "permission_resolved") island?.setPendingConfirmation(false);
     if (ev === "hello") island?.setPendingConfirmation(Array.isArray(data?.pending) && data.pending.length > 0);
@@ -182,17 +173,7 @@ app.whenReady().then(async () => {
     onHud: () => hud.show(),
     onQuit: () => app.quit(),
     hotkey: () => hotkey,
-    onMascotToggle: () => {
-      mascot?.toggle();
-      trayApi?.refresh();
-    },
-    mascotHidden: () => !mascot || mascot.settings.hidden || !mascot.isVisible(),
-    onStop: () => {
-      mascot?.stop();
-      trayApi?.refresh();
-    },
   });
-  if (s.mascot?.enabled !== false && s.mascot?.hidden !== true) mascot.show();
   if (toggleHudArg) hud.show();
 });
 
@@ -227,42 +208,10 @@ ipcMain.on("yaren:island-bounds", (e) => {
   } catch {}
 });
 
-/* ---- Maskot (FAZ 3): renderer → ana süreç dar köprüsü ---- */
-ipcMain.on("yaren:mascot-hide", () => {
-  mascot?.hide();
-  trayApi?.refresh();
-});
-ipcMain.on("yaren:mascot-show", () => {
-  mascot?.show();
-  trayApi?.refresh();
-});
-ipcMain.on("yaren:mascot-menu", () => mascot?.popupMenu());
-ipcMain.on("yaren:mascot-move", (_e, p) => mascot?.moveTo(Number(p?.x), Number(p?.y)));
-ipcMain.on("yaren:mascot-size", (_e, size) => {
-  mascot?.setSize(Number(size));
-  trayApi?.refresh();
-});
-ipcMain.on("yaren:mascot-sound", (_e, on) => {
-  mascot?.setSound(!!on);
-  trayApi?.refresh();
-});
-ipcMain.on("yaren:mascot-stop", () => {
-  mascot?.stop();
-  trayApi?.refresh();
-});
-ipcMain.on("yaren:mascot-bounds", (e) => {
-  try {
-    mascot?.flushKwinRule(); // sürükleme bitti: bekleyen KWin konum kuralını hemen yaz
-    e.sender.send("yaren:mascot-bounds", mascot?.bounds() ?? null);
-  } catch {}
-});
-ipcMain.on("yaren:mascot-draw-show", () => mascot?.showDraw());
-
 app.on("window-all-closed", () => {}); // tray'de yaşar
 app.on("before-quit", () => {
   quitting = true;
   stopEventWatch?.();
-  mascot?.destroy();
   island?.destroy();
   hud?.destroy();
   daemonChild?.kill("SIGTERM"); // sadece kendi başlattığımız daemon

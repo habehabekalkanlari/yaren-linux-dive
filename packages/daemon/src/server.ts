@@ -26,22 +26,6 @@ import { MultiRuns } from "./multirun";
 import { Scheduler } from "./scheduler";
 import { stripWakeWord, transcribe, voiceStatus } from "./voice";
 import { earStatus, EarSession, prewarmEar, stopEar } from "./voice-ear";
-import { isMascotState } from "../../ui/src/mascotLogic";
-import {
-  activeDraws,
-  cursorFeedActive,
-  cursorInfo,
-  mascotChatEvent,
-  mascotChatStart,
-  mascotDrawRaw,
-  mascotEarEvent,
-  mascotSay,
-  mascotState,
-  setMascotEmitter,
-  setMascotState,
-  startCursorFeed,
-  stopCursorFeed,
-} from "./mascot";
 import { pty } from "./pty-manager";
 import { SnapFeature } from "./snap";
 import { MemoryStore, NOTE_SCOPES, TASK_STATES, memoryPath, type NoteScope, type TaskState } from "./memory";
@@ -56,7 +40,7 @@ import {
 } from "./onboarding";
 import { SPEC_TIMING, predictSpeculativeIntent, preparePlan, speculativePrewarmEnabled } from "./speculation";
 import { classifyConfirmationReply } from "./safety";
-import { cancelTts, setTtsEmitter, setTtsMuted, speakTts, ttsStatus } from "./tts";
+import { cancelTts, setTtsEmitter, speakTts, ttsStatus } from "./tts";
 
 const VERSION = "0.1.0";
 const db = openDb();
@@ -67,8 +51,53 @@ const subscribers = new Set<(ev: string, data: unknown) => void>();
 const broadcast = (ev: string, data: unknown) => {
   for (const s of subscribers) s(ev, data);
 };
-setMascotEmitter(broadcast); // maskot olayları (mascot:state / say / draw / cursor) /events'e gider
 setTtsEmitter(broadcast); // Piper TTS olayları (tts:start / sentence / done / cancel / error) /events'e gider
+
+/** Ada (Floating Island) göstergesi için sade durum: idle | listen | voice. */
+type PresenceMode = "idle" | "listen" | "voice";
+let presenceMode: PresenceMode = "idle";
+function setPresence(mode: PresenceMode) {
+  if (presenceMode === mode) return;
+  presenceMode = mode;
+  broadcast("presence", { mode, at: Date.now() });
+}
+
+/** Ses: Piper TTS (eSpeak yok). Testlerde YAREN_TTS=0 otomatik konuşmayı kapatır. */
+function sayOut(text: string) {
+  const t = String(text ?? "").trim();
+  if (!t || process.env.YAREN_TTS === "0") return;
+  try {
+    speakTts(t);
+  } catch {}
+}
+
+/** Sohbet cevabı: token'ları biriktir; bitince/hatada Piper ile oku + ada durumunu güncelle. */
+let chatSpeakBuf = "";
+let chatSpeakActive = false;
+function chatSpeakStart() {
+  chatSpeakBuf = "";
+  chatSpeakActive = true;
+  setPresence("voice");
+}
+function chatSpeakEvent(ev: string, data: unknown) {
+  if (!chatSpeakActive) return;
+  const d = (data ?? {}) as { text?: string; message?: string };
+  if (ev === "token" && typeof d.text === "string") chatSpeakBuf += d.text;
+  else if (ev === "error") {
+    chatSpeakActive = false;
+    setPresence("idle");
+    sayOut(String(d.message ?? "olmadı abi, bak"));
+  } else if (ev === "no_model") {
+    chatSpeakActive = false;
+    setPresence("idle");
+    sayOut("Model yok");
+  } else if (ev === "done") {
+    chatSpeakActive = false;
+    setPresence("idle");
+    const text = chatSpeakBuf.trim();
+    if (text) sayOut(text);
+  }
+}
 const sec = new Security(db, broadcast);
 const sessions = new Sessions(db, broadcast);
 const proposals = new Proposals(db, broadcast);
@@ -84,14 +113,14 @@ async function runInBackground(sessionId: string, text: string, origin: "voice" 
   const ctrl = new AbortController();
   sessions.running.set(sessionId, ctrl);
   sessions.changed();
-  mascotChatStart();
+  chatSpeakStart();
   try {
     await runChat(
       deps,
       { session: sessionId, text, origin },
       (ev, data) => {
         broadcast(`chat:${ev}`, { session: sessionId, ...(data as object) });
-        mascotChatEvent(ev, data);
+        chatSpeakEvent(ev, data);
       },
       ctrl.signal,
     );
@@ -207,20 +236,6 @@ const DEFAULT_SETTINGS = {
   onboarding: { completed: false, step: "permissions" },
 };
 
-/** Maskot ayarları (FAZ 3): boyut 48..192 (varsayılan 96), ses, gizli, konum. */
-function mascotSettings(raw: unknown) {
-  const m = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
-  const size = typeof m.size === "number" && Number.isFinite(m.size) ? Math.max(48, Math.min(192, Math.round(m.size))) : 96;
-  return {
-    enabled: m.enabled !== false,
-    hidden: m.hidden === true,
-    size,
-    sound: m.sound !== false,
-    x: typeof m.x === "number" && Number.isFinite(m.x) ? Math.round(m.x) : (null as number | null),
-    y: typeof m.y === "number" && Number.isFinite(m.y) ? Math.round(m.y) : (null as number | null),
-  };
-}
-
 function islandSettings(raw: unknown) {
   const i = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
   const d = DEFAULT_SETTINGS.island;
@@ -250,11 +265,8 @@ const settings = () => {
     island: islandSettings(saved.island),
     onboarding: onboardingSettings(saved.onboarding),
     agentMode: saved.agentMode === "plan" ? "plan" : "fast",
-    mascot: mascotSettings(saved.mascot),
   };
 };
-// Ses ayarı kapalıysa Piper sessiz kalır (eSpeak yok; sessizlik = hiçbir ses çıkmaz).
-setTtsMuted(settings().mascot.sound === false);
 
 /** Parmak şıklatma: ayar açıksa mikrofon dinlenir; varsayılan KAPALI. */
 const snap = new SnapFeature({ sec, enabled: () => settings().snapEnabled === true });
@@ -503,17 +515,19 @@ on("POST", "/voice/ear/stream", () => {
         if (e.ev === "update") {
           const text = stripWakeWord(e.text);
           emit("update", { t: e.t, text, raw: e.text, words: e.words, guess: e.guess });
-          mascotEarEvent("update", text);
+          if (text.trim()) setPresence("voice");
         } else if (e.ev === "final") {
           const text = stripWakeWord(e.text);
           emit("final", { t: e.t, text, raw: e.text, words: e.words, guess: e.guess });
-          mascotEarEvent("final", text);
+          setPresence("idle");
+          if (text.trim()) sayOut(text);
         } else if (e.ev === "error") {
           emit("error", { message: e.message });
-          mascotEarEvent("error", e.message);
+          setPresence("idle");
+          sayOut(e.message || "olmadı abi, bak");
         } else {
           emit(e.ev, e);
-          mascotEarEvent(e.ev);
+          if (e.ev === "ready") setPresence("listen");
         }
       });
       earSess = sess;
@@ -534,51 +548,8 @@ on("POST", "/voice/ear/stream", () => {
   );
 });
 
-/* ---- Maskot (FAZ 3): durum, altyazı, çizim, imleç akışı ---- */
-on("GET", "/mascot/status", () => {
-  const st = mascotState();
-  const ear = earStatus();
-  // Kulak yoksa maskot Sleep'te kalır (hata uydurma yok); süren görev varsa görünür durum korunur.
-  const state = ear.ok || st.state === "working" ? st.state : "sleep";
-  return json({ ...st, state, ear: { ok: ear.ok, reason: ear.reason }, cursor: cursorInfo(), settings: settings().mascot });
-});
-on("POST", "/mascot/state", async (req) => {
-  const b = await body(req);
-  if (!isMascotState(b.state)) return bad("state: idle | listening | working | completed | error | sleep");
-  const state = setMascotState(b.state, { text: typeof b.text === "string" ? b.text : undefined });
-  return json({ ok: true, state });
-});
-on("POST", "/mascot/say", async (req) => {
-  const b = await body(req);
-  const r = mascotSay(String(b.text ?? ""));
-  return r.ok ? json(r) : bad(r.error);
-});
-on("POST", "/mascot/draw", async (req) => {
-  const b = await body(req);
-  const r = mascotDrawRaw(b);
-  return r ? json({ ok: true, ...r }) : bad("Geçersiz çizim: kind ring|box|arrow ve mantıksal koordinatlar (x, y)");
-});
-on("GET", "/mascot/draws", () => json({ draws: activeDraws() }));
-on("GET", "/mascot/cursor", () => json(cursorInfo()));
-on("POST", "/mascot/cursor/feed", async (req) => {
-  const b = await body(req);
-  if (b.on === false) {
-    stopCursorFeed();
-    return json({ ok: true, active: false });
-  }
-  const r = await startCursorFeed();
-  return json({ ok: r.ok, active: cursorFeedActive(), cursor: cursorInfo(), ...(r.reason ? { error: r.reason } : {}) }, r.ok ? 200 : 503);
-});
-on("POST", "/mascot/stop", () => {
-  // Killswitch: dinlemeyi kes, maskot Sleep'e geçer (LED söner).
-  earSess?.cancel();
-  earSess = null;
-  stopCursorFeed();
-  setMascotState("sleep");
-  mascotSay("durdu abi");
-  cancelTts("durduruldu"); // killswitch: çalan ses de kesilir
-  return json({ ok: true, state: "sleep" });
-});
+/* ---- Ada (Floating Island) göstergesi: idle | listen | voice ---- */
+on("GET", "/presence/status", () => json({ mode: presenceMode }));
 
 /* ---- Piper TTS (tek ses motoru; eSpeak yok, model yoksa hata) ---- */
 on("GET", "/tts/status", () => json(ttsStatus()));
@@ -604,7 +575,7 @@ on("POST", "/chat/stream", async (req) => {
   const ctrl = new AbortController();
   sessions.running.set(b.session, ctrl);
   sessions.changed();
-  mascotChatStart();
+  chatSpeakStart();
   return sse(
     async (emit) => {
       try {
@@ -614,7 +585,7 @@ on("POST", "/chat/stream", async (req) => {
           { session: b.session, text: b.text, capture: !!b.capture, origin, reasoning: b.reasoning },
           (ev, data) => {
             emit(ev, data);
-            mascotChatEvent(ev, data);
+            chatSpeakEvent(ev, data);
           },
           ctrl.signal,
         );
@@ -723,21 +694,6 @@ on("POST", "/settings", async (req) => {
   if (typeof b.hotkey === "string" && /^[A-Za-z0-9+ ]{3,40}$/.test(b.hotkey)) next.hotkey = b.hotkey;
   if (typeof b.captureMaxEdge === "number") next.captureMaxEdge = Math.max(640, Math.min(2880, b.captureMaxEdge));
   if (typeof b.snapEnabled === "boolean") next.snapEnabled = b.snapEnabled;
-  if (b.mascot && typeof b.mascot === "object") {
-    const cur = settings().mascot;
-    const m = b.mascot as Record<string, unknown>;
-    const nm = { ...cur };
-    if (typeof m.enabled === "boolean") nm.enabled = m.enabled;
-    if (typeof m.hidden === "boolean") nm.hidden = m.hidden;
-    if (typeof m.sound === "boolean") nm.sound = m.sound;
-    if (typeof m.sound === "boolean") setTtsMuted(m.sound === false);
-    if (typeof m.size === "number" && Number.isFinite(m.size)) nm.size = Math.max(48, Math.min(192, Math.round(m.size)));
-    if (typeof m.x === "number" && Number.isFinite(m.x)) nm.x = Math.round(m.x);
-    if (m.x === null) nm.x = null;
-    if (typeof m.y === "number" && Number.isFinite(m.y)) nm.y = Math.round(m.y);
-    if (m.y === null) nm.y = null;
-    next.mascot = nm;
-  }
   if (b.island && typeof b.island === "object") {
     next.island = islandSettings({ ...settings().island, ...(b.island as Record<string, unknown>) });
   }
@@ -992,7 +948,6 @@ async function shutdown() {
   earSess?.cancel();
   earSess = null;
   stopEar();
-  stopCursorFeed();
   pty.killAll();
   stopAllMcp();
   await stopWindowWatcher().catch(() => {}); // KWin betiğini kaldır, journalctl takipçisini kapat

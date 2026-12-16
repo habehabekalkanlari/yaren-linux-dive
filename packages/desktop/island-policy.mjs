@@ -36,7 +36,7 @@ export function visualRect(expanded = false) {
   return { x, y, width: ISLAND.collapsedVisualWidth, height: ISLAND.collapsedVisualHeight };
 }
 
-/** Varsayılan preset: bottomCenter (maskot sağ alt köşede ayrı kalır). */
+/** Varsayılan preset: bottomCenter (ada ekranın alt-orta). */
 export function presetPosition(preset, workArea, expanded = false) {
   const { width, height } = islandWindowSize(expanded);
   const x = Math.round(workArea.x + (workArea.width - width) / 2);

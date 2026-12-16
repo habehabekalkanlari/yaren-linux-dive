@@ -31,39 +31,20 @@
   model/venv/mikrofon yoksa açıkça söyler; metin UYDURULMAZ. Test kancaları: `YAREN_VOICE_PYTHON`,
   `YAREN_VOICE_MODEL_DIR`, `YAREN_VOICE_MIC_CMD`, `YAREN_VOICE_THREADS`. Worker testi:
   `voice/venv/bin/python earlybird_worker.py --wav 16k_mono.wav`.
-- Maskot (FAZ 3): `packages/desktop/mascot.mjs` (Electron penceresi + çizim katmanı; `?mode=mascot` / `?mode=draw`),
-  `packages/desktop/mascot-policy.mjs` (saf pencere politikası), `packages/ui/src/components/Mascot.tsx` + `MascotDraw.tsx`,
-  `packages/ui/src/mascotLogic.ts` (saf durum/çizim/fare mantığı), daemon `mascot.ts`.
-  - Tasarım `~/Yaren-mascot/index.html`'deki robot kafası korunur (yeniden çizilmez). Cam efektli yuvarlak kare çerçeve;
-    obsidian token'ları + LED durum renkleri; parlak beyaz/neon yok. Varsayılan boyut 96x96 (48..192, menüden 64/96/128/160).
-  - Durumlar: idle (Knight Rider turuncu tarama), listening ("dinliyorum", yeşil yanıp söner), working ("bakıyorum abi", turuncu döner),
-    completed ("bitti abi", yeşil sabit), error ("olmadı abi, bak", kırmızı), sleep (LED sönük, gözler kapalı).
-  - Tık: "Merhaba abi" sesli (`packages/ui/public/merhaba-abi.wav`; Ses kapalıysa sadece altyazı) + balon/altyazı 3 sn.
-    Altyazı `SUBTITLE_MS=3000`; uzun cevap 120 karaktere kısaltılır, TAM metin `[mascot] cevap:` olarak yaren.log'a yazılır.
-  - Sürükle-bırak: renderer `yaren:mascot-move` → ana süreç `setPosition` + ayarlara x/y. Wayland notu (ölçüldü): Electron
-    `setPosition` KDE Wayland'da etkisizdir (pencere ortalanır, `getBounds()` x/y=0,0). Konum `packages/desktop/kwin-rules.mjs` ile
-    KWin pencere kuralına yazılır: `~/.config/kwinrulesrc` → `[yaren-mascot]` (title "Yaren Maskot", titlematch=2 substring,
-    position=x,y, positionrule=2 Force) + `[General]` `Order` listesi (eski `rules`/`count` `Order`'a taşınır; diğer kurallar korunur)
-    + KWin `reconfigure` (qdbus6 → qdbus → gdbus). Ölçüldü: kural KWin tarafında uygular (2040,1092 → x=2040,y=1092).
-    Kural pencere eşlenmeden önce yazılır; sürüklemede en çok ~120ms'de bir yazılır (throttle), `mascot-bounds` isteğinde hemen
-    yazılır (`flushKwinRule`);
-    Wayland'da `bounds()` Electron'dan değil izlenen `pos`'tan x/y döner. `YAREN_MASCOT_KWIN_RULE=0` kapatır, `=1` zorlar;
-    `YAREN_KWINRULES_PATH`, `YAREN_KWIN_RECONFIGURE=0` test kancaları (kural yazılamazsa loglanır, sessiz yutulmaz).
-  - Sağ tık menüsü: Gizle / Göster / Boyut / Ses Aç-Kapat / Durdur. Çift tık: gizle; tray "Maskotu Göster" geri açar.
-  - Esc Esc (1 sn) → `POST /mascot/stop` → Sleep. Fare hareket edince animasyonlar duraklar (`pausedByPointer`); izin beklerken sakin.
-  - İmleç: Electron `screen.getCursorScreenPoint()` Wayland'da 0,0 döner → daemon KWin betiği `workspace.cursorPosChanged` + kalıcı
-    `journalctl -f` (KWin'de setTimeout/setInterval YOK — ölçüldü) → `mascot:cursor` SSE (en çok ~20/s; `YAREN_MASCOT_CURSOR=0` kapatır).
-  - Çizim (`mascot:draw`: ring/box/arrow, mantıksal px) → `?mode=draw` şeffaf, tıklama geçiren, her zaman üstte katman; `DRAW_MS=1000`
-    sonra silinir. `runAction` click/mouse_move hedefinde otomatik (target → kutu, hedefsiz → halka, hareket → ok; `YAREN_MASCOT_DRAW=0` kapatır).
-    Not: Electron wlr-layer-shell sunmaz → şeffaf overlay penceresi kullanılır (KWin betiği pencere taşıyamaz; x/y salt-okunur — ölçüldü).
-    Çizim katmanı KDE Wayland'da `[yaren-draw]` kuralıyla (title "Yaren Çizim", position=ekran sol-üstü, positionrule=2) sabitlenir.
-  - Kulak bağlantısı: ear ready→listening, update metin→working, final→completed (+altyazı), error→error; kulak yoksa `/mascot/status` sleep der.
-  - Testler: `packages/daemon/test/mascot.test.ts` (saf mantık + politika + daemon API/SSE + kulak akışı + aksiyon çizimi).
   Model hazır (`ready`) olmadan mikrofon AÇILMAZ (yükleme sırasındaki ses kuyruğa girip gecikmesin).
   Yükleme yavaş (ölçüm: i5-7400/HDD — torch+transformers import ~19 sn, ilk model yükleme ~28-32 sn;
   80 ms'lik adım ~130-150 ms, 1 thread; 4 thread daha yavaş) → oturum bitince worker arka planda yeniden
   ısıtılır (`prewarmEar`, TTL 10 dk; `POST /voice/ear/prewarm`; `YAREN_VOICE_PREWARM=0` kapatır), sıcak worker
   sonraki oturuma anında bağlanır. Uzun konuşmada gecikme birikir; kısa komutlarda ~0.5-1.5 sn.
+- Piper TTS (`packages/daemon/src/tts.ts`): TEK ses motoru; eSpeak YOK, fallback YOK. Cevap cümlelere bölünür, tek kuyruktan
+  `piper-tts` + `paplay`/`pw-play`/`aplay` ile sırayla okunur (cümle arası 250 ms); yeni cevap önceki sesi iptal eder.
+  Model `~/.local/share/piper-voices/tr_TR-dfki-medium.onnx`; model/komut/oynatıcı yoksa açık hata (`eSpeak'e düşülmez`).
+  Sohbet cevabı/hatası bitince otomatik okunur (`YAREN_TTS=0` testlerde kapatır); boş sohbette logoya tıkla → "Merhaba abi"
+  (`POST /tts/say`) + 3 sn baloncuk. API: `GET /tts/status`, `POST /tts/say`, `POST /tts/stop`.
+- Ada göstergesi: daemon `GET /presence/status` + SSE `presence` (`idle|listen|voice`);
+  `Island.tsx` `tts:start` → voice, `tts:done|error|cancel` → idle; kulak `ready` → listen. Tray: Göster / HUD / Çıkış.
+  Wayland pencere konumu KWin kuralıyla (`[yaren-island]`; `YAREN_KWIN_RULE=0` kapatır); `packages/desktop/daemon-events.mjs`
+  `/events` SSE aboneliği (izin bekleyen ada durumu).
 - LeWM-mini (`packages/daemon/src/lewm-mini/`): LeWorldModel mantığının küçük, bağımlılıksız TS/Bun kopyası — encoder+projector,
   action koşullu predictor+pred_proj, kayıp = pred MSE + λ·SIGReg (Epps–Pulley, knots=17), CEM planlama. ~1.14M param, CPU.
   Görev 1: ekran karesi → sonraki latent (hazır CIFAR-10 100 görüntü + kaydırma eylemi). Görev 2: domates "yarın çürür mü?"
@@ -149,7 +130,7 @@
 
 ## Tasarım Entegrasyonu (Cloudglide birebir) — sayılar/ölçüler değiştirilmez
 - Kaynak: kullanıcının `Yaren-Dashboard-Cloudglide-Deepseek.md` dosyası; macOS/Swift/abonelik/API anahtarı akışı YOK.
-  Maskot (FAZ 3), KWin kuralı, Earlybird kulak, yerel brain korunur. FAZ 3 testleri (142) silinmez/bozulmaz.
+  KWin kuralı, Earlybird kulak, yerel brain korunur.
 - **Ada (Floating Island)**: `packages/desktop/island-policy.mjs` + `island.mjs` + `ui/src/components/Island.tsx` (`?mode=island`).
   Panel 568 genişlik; çökmüş 216 / genişlemiş 368; görünür hap 240x40 (üstte 90 / altta 86 şeffaf pay);
   edgePadding 10, bottomMargin 22, topMargin 10; merkez snap 18, dikey snap 14; sürükleme eşiği 5.0;
@@ -160,7 +141,7 @@
 - **Presence / 7 çizgi**: `ui/src/presenceLogic.ts` — GLIDE_STROKES `(5,29,42)…(81,61,16)`, tilt 22°,
   sessiz uzunluklar `[5,7.5,11,14,11,7.5,5]`, spread/close/align/scale/angle formülleri, Dusk/Mist/Graphite
   paletleri (varsayılan Graphite), cam yüzey `rgba(32,32,32,.72)` + kenarlık `white .36→.12→.21` lineWidth .75,
-  uyanık değilken .68, yüksek kontrastta white .72/1. Durumlar Idle/Listen/Voice (maskot durumları ayrı).
+  uyanık değilken .68, yüksek kontrastta white .72/1. Durumlar Idle/Listen/Voice.
 - **Composer**: `ui/src/composerLogic.ts` — genişlik 504, font 17, yükseklik `min(126, max(30, ceil(h)+8))`;
   Return gönder, Shift+Return satır, Esc kapat; IME composing iken komut yok; otomatik tırnak/tire/değiştirme KAPALI;
   etiket "Message Yaren".
@@ -185,11 +166,10 @@
   (EN+ES; soru/olumsuz/vazgeçme/kendini düzeltme önce); `preparePlan` yalnız warmAppIndex/resolveHost —
   ASLA tıklama/yazma/açma; `SpeculationCoordinator` artan söz kimliği + eski/iptal söze kısmi reddi +
   endpointCandidate/Revoked; `YAREN_SPECULATIVE_PREWARM=0` kapatır. Earlybird-29M kalır, yeni STT modeli yok.
-- **Çizim**: `ui/src/spatialInk.ts` — türler highlightBox/targetRing/arrow/callout/underline/freehand/platter;
-  renk #F7D96E varsayılan; süre formülleri (min(0.78, 0.34+(w+h)/950) vb.) daemon `mascotDraw` `durationMs`
-  olarak yayınlar; ok kanadı min(18,max(8,len*.27)), başlangıç 48/28; güvenli alan dx:3, kart alanı dx:12;
-  fit min 16x16, halka +7 / kutu +5; cevap kartı min(354), aktivite min(248)xmin(76); okuma süresi 3.8 sn /
-  2.4+karakter/14 (5–18 sn); yerleşim cezaları ada 1e9, diğer kutu 1000+alan, 4 ana yön + çevre + 12x12 ızgara.
-  Maskot vurgu rengi #ff7b00 ayrı kalır; çizim mürekkebi #F7D96E. Maskot altyazısı 3 sn/120 karakter aynen.
+- **Çizim modülü (bağlı değil)**: `ui/src/spatialInk.ts` — türler highlightBox/targetRing/arrow/callout/underline/freehand/platter;
+  renk #F7D96E varsayılan; süre formülleri (min(0.78, 0.34+(w+h)/950) vb.); ok kanadı min(18,max(8,len*.27)),
+  başlangıç 48/28; güvenli alan dx:3, kart alanı dx:12; fit min 16x16, halka +7 / kutu +5; cevap kartı min(354),
+  aktivite min(248)xmin(76); okuma süresi 3.8 sn / 2.4+karakter/14 (5–18 sn); yerleşim cezaları ada 1e9,
+  diğer kutu 1000+alan, 4 ana yön + çevre + 12x12 ızgara. Çizim katmanı kaldırıldı; modül yalnız birim testte kullanılır.
 - Testler: `presence`, `composer`, `spatial-ink`, `island`, `island-rule`, `safety`, `routine-send`, `memory`,
   `speculation`, `onboarding`, `design-api`, `design-memory-api` (bun test). `bun run typecheck && bun test` geçmeden commit yok.

@@ -1,5 +1,6 @@
-import { Fragment, useEffect, useRef } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { actions } from "../actions";
+import { api } from "../api";
 import { useStore } from "../store";
 import type { Message } from "../types";
 import { Composer } from "./Composer";
@@ -87,6 +88,8 @@ export function NoModel({ tried }: { tried: string[] }) {
   );
 }
 
+const GREETING = "Merhaba abi";
+
 export function Chat() {
   const messages = useStore((s) => s.messages);
   const draft = useStore((s) => s.draft);
@@ -98,12 +101,32 @@ export function Chat() {
   const pending = useStore((s) => s.pending);
   const reasoning = useStore((s) => s.reasoning);
   const end = useRef<HTMLDivElement>(null);
+  const [greet, setGreet] = useState(false);
+  const greetTimer = useRef<number | null>(null);
   const cards = pending.filter((p) => !p.session_id || p.session_id === activeId);
   const hasReasoning = !!reasoning && reasoning.text.length > 0;
 
   useEffect(() => {
     end.current?.scrollIntoView({ block: "end" });
   }, [messages.length, draft, cards.length, reasoning?.text.length]);
+
+  useEffect(
+    () => () => {
+      if (greetTimer.current) clearTimeout(greetTimer.current);
+    },
+    [],
+  );
+
+  // Ortadaki Yaren logosu buton: tıkla → Piper ile "Merhaba abi" + 3 sn baloncuk.
+  function greetClick() {
+    api("/tts/say", { body: { text: GREETING } }).catch(() => {});
+    setGreet(true);
+    if (greetTimer.current) clearTimeout(greetTimer.current);
+    greetTimer.current = window.setTimeout(() => {
+      greetTimer.current = null;
+      setGreet(false);
+    }, 3000);
+  }
 
   const lastIsNoModel = messages.at(-1)?.role === "system" && messages.at(-1)?.content === "Model yok";
   // Akıl yürütme çekmecesi son asistan cevabının hemen üstünde durur (akış sırasında taslağın üstünde)
@@ -121,9 +144,16 @@ export function Chat() {
         <div className="chat-col">
           {messages.length === 0 && !streaming && (
             <div className="chat-empty">
-              <span className="chat-empty-mark">
-                <GlideMark size={38} live />
-              </span>
+              <div className="chat-greet-wrap">
+                <button type="button" className="chat-empty-mark" onClick={greetClick} aria-label={GREETING} title={GREETING}>
+                  <GlideMark size={38} live />
+                </button>
+                {greet && (
+                  <span className="chat-greet-bubble" role="status">
+                    {GREETING}
+                  </span>
+                )}
+              </div>
               <div className="greet">Ne yapalım?</div>
               <div className="text-muted">
                 Ekrana bakmak için <span className="mono">/ekran</span>, hedef koymak için <span className="mono">/hedef</span>.

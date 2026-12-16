@@ -15,10 +15,8 @@ import {
   ISLAND_SURFACE,
   PRESENCE_PALETTES,
   dockZoom,
-  earEventToPresence,
   glideMarkGeometry,
   glideMarkPaths,
-  mascotStateToPresence,
   type PresenceMode,
   type PresencePalette,
 } from "../presenceLogic";
@@ -54,15 +52,17 @@ export function Island() {
       })
       .catch(() => {});
     const un = subscribe((ev, d) => {
-      if (ev === "mascot:state") setPresence(mascotStateToPresence(d?.state));
-      else if (ev === "mascot:ear") setPresence(earEventToPresence(String(d?.ev ?? "")));
+      if (ev === "presence") {
+        setPresence(d?.mode === "listen" || d?.mode === "voice" ? d.mode : "idle");
+      } else if (ev === "tts:start") setPresence("voice");
+      else if (ev === "tts:done" || ev === "tts:error" || ev === "tts:cancel") setPresence("idle");
       else if (ev === "settings" && d?.island) {
         if (d.island.palette) setPalette(d.island.palette);
         setReduceMotion(d.island.reduceMotion === true);
       }
     }, () => {});
-    api<{ state?: string }>("/mascot/status")
-      .then((s) => setPresence(mascotStateToPresence(s.state)))
+    api<{ mode?: string }>("/presence/status")
+      .then((s) => setPresence(s.mode === "listen" || s.mode === "voice" ? s.mode : "idle"))
       .catch(() => {});
     const offMode = window.yaren?.onIslandMode((m) => {
       setExpanded(!!m?.expanded);

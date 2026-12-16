@@ -12,7 +12,6 @@ import {
   glideLineLengths,
   micEnvelope,
   earEventToPresence,
-  mascotStateToPresence,
   islandClickMode,
   dockZoom,
 } from "../../ui/src/presenceLogic";
@@ -80,13 +79,10 @@ describe("Tasarım — Presence (7 çizgi, paletler, ada hareketi)", () => {
     expect(ISLAND_SURFACE.highContrastWidth).toBe(1);
   });
 
-  test("Presence durumları maskot durumlarından ayrı: ear/maskot → idle/listen/voice; tık açar/kapar; zoom", () => {
+  test("Presence durumları: ear → idle/listen/voice; tık açar/kapar; zoom", () => {
     expect(earEventToPresence("ready")).toBe("listen");
     expect(earEventToPresence("update")).toBe("voice");
     expect(earEventToPresence("final")).toBe("idle");
-    expect(mascotStateToPresence("listening")).toBe("listen");
-    expect(mascotStateToPresence("working")).toBe("voice");
-    expect(mascotStateToPresence("sleep")).toBe("idle");
     expect(islandClickMode("idle")).toBe("voice");
     expect(islandClickMode("voice")).toBe("idle");
     expect(dockZoom(300)).toBe(1.5);

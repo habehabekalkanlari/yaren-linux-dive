@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { startDaemon, type Daemon } from "./helpers";
 
 const PORTS: [number, number, number] = [14473, 14474, 14475];
-const OFF = { YAREN_PROVIDER_PORTS: "1,1,1", YAREN_SCHEDULER: "0", YAREN_MASCOT_CURSOR: "0", YAREN_VOICE_PREWARM: "0" };
+const OFF = { YAREN_PROVIDER_PORTS: "1,1,1", YAREN_SCHEDULER: "0", YAREN_VOICE_PREWARM: "0" };
 const postJson = (base: string, path: string, body: unknown) =>
   fetch(base + path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
 const patchJson = (base: string, path: string, body: unknown) =>

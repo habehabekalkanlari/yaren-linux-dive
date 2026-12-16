@@ -14,19 +14,15 @@ import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "no
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
-export const MASCOT_RULE_ID = "yaren-mascot";
-export const DRAW_RULE_ID = "yaren-draw";
 export const ISLAND_RULE_ID = "yaren-island";
-export const MASCOT_TITLE = "Yaren Maskot";
-export const DRAW_TITLE = "Yaren Çizim";
 export const ISLAND_TITLE = "Yaren Ada";
 export const KWIN_POSITION_FORCE = "2"; // Rules::Force
 export const KWIN_TITLE_SUBSTRING = "2"; // Rules::SubstringMatch
 
-/** KWin kuralı bu ortamda uygulanabilir mi? (KDE Wayland; `YAREN_MASCOT_KWIN_RULE=0` kapatır, `=1` zorlar) */
+/** KWin kuralı bu ortamda uygulanabilir mi? (KDE Wayland; `YAREN_KWIN_RULE=0` kapatır, `=1` zorlar) */
 export function kwinRulesActive(env = process.env) {
-  if (env.YAREN_MASCOT_KWIN_RULE === "0") return false;
-  if (env.YAREN_MASCOT_KWIN_RULE === "1") return true;
+  if (env.YAREN_KWIN_RULE === "0") return false;
+  if (env.YAREN_KWIN_RULE === "1") return true;
   const wayland = String(env.XDG_SESSION_TYPE || "").toLowerCase() === "wayland" || !!env.WAYLAND_DISPLAY;
   const kde = /kde/i.test(String(env.XDG_CURRENT_DESKTOP || ""));
   return wayland && kde;
@@ -71,17 +67,7 @@ export function joinKconfigList(items) {
     .join(",");
 }
 
-/** Maskot penceresi için kural anahtarları (konum zorla: Force). */
-export function mascotRuleKeys(pos) {
-  return ruleKeys(MASCOT_TITLE, pos, "Yaren Maskot konumu");
-}
-
-/** Çizim katmanı penceresi için kural anahtarları (ekranın sol-üstü). */
-export function drawRuleKeys(pos) {
-  return ruleKeys(DRAW_TITLE, pos, "Yaren Çizim katmanı");
-}
-
-/** Ada penceresi için kural anahtarları (KWin konum kuralı — FAZ 3 mekanizması). */
+/** Ada penceresi için kural anahtarları (KWin konum kuralı). */
 export function islandRuleKeys(pos) {
   return ruleKeys(ISLAND_TITLE, pos, "Yaren Ada konumu");
 }

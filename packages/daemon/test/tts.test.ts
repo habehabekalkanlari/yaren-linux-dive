@@ -247,7 +247,6 @@ describe("Piper TTS — iptal, sessizlik ve daemon API", () => {
       env: {
         YAREN_PROVIDER_PORTS: "1,1,1",
         YAREN_SCHEDULER: "0",
-        YAREN_MASCOT_CURSOR: "0",
         YAREN_VOICE_PREWARM: "0",
         YAREN_TTS: "0",
         YAREN_PIPER_BIN: "/yok/piper-tts",

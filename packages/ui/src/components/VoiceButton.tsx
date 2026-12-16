@@ -1,19 +1,103 @@
-import { useRef, useState } from "react";
-import { BASE } from "../api";
+import { useEffect, useRef, useState } from "react";
+import { api, BASE, postStream } from "../api";
 import { IconMic } from "./Icons";
 
+type VoiceStatus = {
+  ok: boolean;
+  reason?: string;
+  hint?: string;
+  model?: string;
+  ear?: { ok: boolean; reason?: string; hint?: string; model?: string };
+};
+
 /**
- * Sesli komut: bas-konuş. Kayıt tarayıcıda (mikrofon izni), metne çevirme daemon'da yerel whisper.cpp ile.
- * Mikrofon izni yoksa "Mikrofon kapalı" — metin UYDURULMAZ. Çıkan metin önce kutuya yazılır;
- * kullanıcı görür, Enter ile görev olarak çalıştırır.
+ * Sesli komut (yerel):
+ * - Yerel kulak (Earlybird-29M) hazırsa CANLI: konuşurken metin kutuya akar (SSE /voice/ear/stream);
+ *   "bitir" denince kalan ses çözülür (final) ve metin kutuda kalır. Mikrofonu daemon (parec) açar,
+ *   ses bu makineden çıkmaz.
+ * - Kulak yoksa eski yol: kayıt tarayıcıda (mikrofon izni) → POST /voice/transcribe (whisper.cpp).
+ * Mikrofon/model yoksa açıkça söylenir; metin UYDURULMAZ.
  */
 export function VoiceButton({ onText }: { onText: (t: string) => void }) {
-  const [state, setState] = useState<"idle" | "rec" | "busy">("idle");
+  const [state, setState] = useState<"idle" | "rec" | "live" | "stopping" | "busy">("idle");
   const [msg, setMsg] = useState<string | null>(null);
   const rec = useRef<MediaRecorder | null>(null);
   const chunks = useRef<Blob[]>([]);
+  const earCtrl = useRef<AbortController | null>(null);
+  const earSaw = useRef<{ final: boolean; error: boolean }>({ final: false, error: false });
+  const [ear, setEar] = useState<VoiceStatus | null>(null);
+  const [loaded, setLoaded] = useState(false); // kulak modeli yüklendi mi? (ilk sefer ~20-30 sn)
+  const warmed = useRef(false);
 
-  async function start() {
+  useEffect(() => {
+    api<VoiceStatus>("/voice/status").then(setEar).catch(() => setEar(null));
+  }, []);
+
+  /** Üzerine gelince modeli arka planda ısıt (ilk basış beklemesin); bir kez denenir. */
+  function hoverWarm() {
+    if (warmed.current || state !== "idle") return;
+    if (ear && !ear.ear?.ok) return;
+    warmed.current = true;
+    void api("/voice/ear/prewarm", { body: {} }).catch(() => {});
+  }
+
+  async function status(): Promise<VoiceStatus | null> {
+    if (ear?.ear?.ok) return ear;
+    const s = await api<VoiceStatus>("/voice/status")
+      .then((x) => (setEar(x), x))
+      .catch(() => null);
+    return s ?? ear;
+  }
+
+  async function startLive() {
+    setMsg(null);
+    setLoaded(false);
+    earSaw.current = { final: false, error: false };
+    const ctrl = new AbortController();
+    earCtrl.current = ctrl;
+    setState("live");
+    try {
+      await postStream(
+        "/voice/ear/stream",
+        {},
+        (ev, d) => {
+          if (ev === "ready") setLoaded(true);
+          else if (ev === "update") {
+            if (typeof d.text === "string" && d.text) onText(d.text);
+          } else if (ev === "final") {
+            earSaw.current.final = true;
+            if (typeof d.text === "string" && d.text) onText(d.text);
+            else setMsg("Konuşma algılanmadı");
+          } else if (ev === "error") {
+            earSaw.current.error = true;
+            setMsg(String(d.message ?? "Kulak hatası"));
+          }
+        },
+        ctrl.signal,
+      );
+    } catch (e) {
+      if (!ctrl.signal.aborted) {
+        earSaw.current.error = true;
+        setMsg((e as Error).message);
+      }
+    } finally {
+      if (earCtrl.current === ctrl) earCtrl.current = null;
+      setState((st) => (st === "live" || st === "stopping" ? "idle" : st));
+      if (!ctrl.signal.aborted && !earSaw.current.final && !earSaw.current.error) setMsg("Ses akışı kesildi (final gelmedi)");
+    }
+  }
+
+  async function stopLive() {
+    setState("stopping");
+    await api("/voice/ear/stop", { body: {} }).catch(() => {});
+    const ctrl = earCtrl.current;
+    // güvenlik: final 6 sn içinde gelmezse akışı kes
+    setTimeout(() => {
+      if (earCtrl.current === ctrl) ctrl?.abort();
+    }, 6000);
+  }
+
+  async function startLegacy() {
     setMsg(null);
     let stream: MediaStream;
     try {
@@ -51,20 +135,38 @@ export function VoiceButton({ onText }: { onText: (t: string) => void }) {
     setState("rec");
   }
 
-  function stop() {
+  function stopLegacy() {
     rec.current?.state === "recording" && rec.current.stop();
   }
 
+  async function onClick() {
+    if (state === "live") return void stopLive();
+    if (state === "rec") return stopLegacy();
+    if (state !== "idle") return;
+    const s = await status();
+    if (s?.ear?.ok) return void startLive();
+    if (s && !s.ok) {
+      // Ne kulak ne whisper var: kayıt açmadan nedenini söyle (metin uydurma yok)
+      return setMsg([s.ear?.reason ?? s.reason, s.ear?.hint ?? s.hint].filter(Boolean).join(" — ") || "Sesli komut kullanılamıyor");
+    }
+    void startLegacy();
+  }
+
+  const listening = state === "live" || state === "rec";
+  const busy = state === "stopping" || state === "busy";
   return (
     <div className="relative">
       <button
-        className={`btn-ghost h-8 ${state === "rec" ? "text-text bg-hover" : ""}`}
-        title={state === "rec" ? "Bitir ve metne çevir" : "Sesli komut (yerel)"}
-        disabled={state === "busy"}
-        onClick={() => (state === "rec" ? stop() : start())}
+        className={`btn-ghost h-8 ${listening ? "text-text bg-hover" : ""}`}
+        title={listening ? "Bitir ve metni kullan" : "Sesli komut (yerel)"}
+        disabled={busy}
+        onClick={onClick}
+        onPointerEnter={hoverWarm}
       >
         <IconMic size={15} />
-        {state === "rec" && <span className="text-[12px]">Dinliyor… bitir</span>}
+        {state === "live" && !loaded && <span className="text-[12px]">Kulak yükleniyor…</span>}
+        {listening && (state !== "live" || loaded) && <span className="text-[12px]">Dinliyor… bitir</span>}
+        {state === "stopping" && <span className="text-[12px]">Bitiriliyor…</span>}
         {state === "busy" && <span className="text-[12px]">Çevriliyor…</span>}
       </button>
       {msg && (

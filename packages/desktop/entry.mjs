@@ -8,6 +8,7 @@ import { QuakeHud } from "./quake-mode.mjs";
 import { onHudHide, onHudShow } from "./hud-policy.mjs";
 import { createTray } from "./tray.mjs";
 import { installDesktopLog } from "./log.mjs";
+import { MascotController, watchDaemonEvents } from "./mascot.mjs";
 
 // Masaüstü logları daemon ile aynı dosyaya: ~/.local/share/yaren-linux-dive/logs/yaren.log
 installDesktopLog("desktop");
@@ -39,6 +40,8 @@ let daemonChild = null;
 let main = null;
 let hud = null;
 let trayApi = null;
+let mascot = null;
+let stopEventWatch = null;
 let hotkey = "Super+Space"; // Alt+Space KRunner ile çakışır
 let quitting = false;
 const preload = join(HERE, "preload.cjs");
@@ -117,8 +120,9 @@ app.whenReady().then(async () => {
   const d = await ensureDaemon(ROOT);
   daemonChild = d.child;
   if (!d.ok) return failWindow(d.error ?? "bilinmeyen");
+  let s = {};
   try {
-    const s = await (await fetch(`${DAEMON}/settings`)).json();
+    s = await (await fetch(`${DAEMON}/settings`)).json();
     if (s.hotkey) hotkey = s.hotkey;
   } catch {}
 
@@ -133,13 +137,34 @@ app.whenReady().then(async () => {
     onHide: restoreMainAfterHud,
   });
   hud.register(hotkey);
+  // Maskot (FAZ 3): ayarlar açık ve gizli değilse açılışta görünür (96x96, sağ-alt köşe).
+  mascot = new MascotController({
+    url: `${DAEMON}/`,
+    preload,
+    initial: s.mascot,
+    onCreate: (w) => hardenContents(w.webContents),
+  });
+  // Çizim olayı gelince şeffaf çizim katmanını göster (halka/kutu/ok 1 sn görünür).
+  stopEventWatch = watchDaemonEvents((ev) => {
+    if (ev === "mascot:draw") mascot?.showDraw();
+  });
   trayApi = createTray({
     assets: join(HERE, "assets"),
     onShow: showWorkspace,
     onHud: () => hud.show(),
     onQuit: () => app.quit(),
     hotkey: () => hotkey,
+    onMascotToggle: () => {
+      mascot?.toggle();
+      trayApi?.refresh();
+    },
+    mascotHidden: () => !mascot || mascot.settings.hidden || !mascot.isVisible(),
+    onStop: () => {
+      mascot?.stop();
+      trayApi?.refresh();
+    },
   });
+  if (s.mascot?.enabled !== false && s.mascot?.hidden !== true) mascot.show();
   if (toggleHudArg) hud.show();
 });
 
@@ -151,9 +176,42 @@ ipcMain.on("yaren:set-hotkey", (_e, accel) => {
   trayApi?.refresh();
 });
 
+/* ---- Maskot (FAZ 3): renderer → ana süreç dar köprüsü ---- */
+ipcMain.on("yaren:mascot-hide", () => {
+  mascot?.hide();
+  trayApi?.refresh();
+});
+ipcMain.on("yaren:mascot-show", () => {
+  mascot?.show();
+  trayApi?.refresh();
+});
+ipcMain.on("yaren:mascot-menu", () => mascot?.popupMenu());
+ipcMain.on("yaren:mascot-move", (_e, p) => mascot?.moveTo(Number(p?.x), Number(p?.y)));
+ipcMain.on("yaren:mascot-size", (_e, size) => {
+  mascot?.setSize(Number(size));
+  trayApi?.refresh();
+});
+ipcMain.on("yaren:mascot-sound", (_e, on) => {
+  mascot?.setSound(!!on);
+  trayApi?.refresh();
+});
+ipcMain.on("yaren:mascot-stop", () => {
+  mascot?.stop();
+  trayApi?.refresh();
+});
+ipcMain.on("yaren:mascot-bounds", (e) => {
+  try {
+    mascot?.flushKwinRule(); // sürükleme bitti: bekleyen KWin konum kuralını hemen yaz
+    e.sender.send("yaren:mascot-bounds", mascot?.bounds() ?? null);
+  } catch {}
+});
+ipcMain.on("yaren:mascot-draw-show", () => mascot?.showDraw());
+
 app.on("window-all-closed", () => {}); // tray'de yaşar
 app.on("before-quit", () => {
   quitting = true;
+  stopEventWatch?.();
+  mascot?.destroy();
   hud?.destroy();
   daemonChild?.kill("SIGTERM"); // sadece kendi başlattığımız daemon
 });

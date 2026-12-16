@@ -35,6 +35,38 @@ API Key `.env`'de durur, log'a ve git'e düşmez.
 
 Yerel modellerde trafik yalnızca `127.0.0.1` üzerindendir.
 
+## Sesli Komut (yerel kulak)
+
+Konuşurken metne döken **Yaren'in yerel kulağı**: Earlybird-29M (Moonshine streaming, MIT) bu makinede koşar; ses dışarı çıkmaz.
+
+Kurulum (bir kez):
+
+```bash
+bash packages/daemon/src/voice/setup-venv.sh   # ~/.local/share/yaren-linux-dive/voice/venv + model dosyaları
+```
+
+- Composer'daki mikrofon düğmesine bas: daemon mikrofonu açar (`parec`/`arecord`, 16 kHz mono), metin konuşurken kutuya akar
+  (SSE `POST /voice/ear/stream`; 80 ms'lik adımlar, "Yaren," uyandırma kelimesi atılır). **Bitir** → `POST /voice/ear/stop`,
+  kalan ses çözülür ve `final` metin kutuya yazılır; Enter ile görev olur.
+- Kulak yoksa eski yol: kayıt tarayıcıda (mikrofon izni), çeviri yerel `whisper.cpp` ile (`POST /voice/transcribe`).
+- Model / venv / mikrofon yoksa açıkça söylenir; metin uydurulmaz. Durum: `GET /voice/status` (`ear` alanı) veya Ayarlar.
+
+## Maskot (FAZ 3)
+
+Kask maskotu sağ-alt köşede cam efektli yuvarlak kare çerçevede durur (varsayılan 96×96; sağ tık → Boyut).
+
+- **Durumlar:** Listening "dinliyorum" (yeşil yanıp söner), Working "bakıyorum abi" (turuncu döner), Completed "bitti abi"
+  (yeşil sabit), Error "olmadı abi, bak" (kırmızı), Sleep (LED sönük, gözler kapalı). Boşta Knight Rider LED taraması.
+- **Fare:** kafa fareye döner (KWin `cursorPosChanged` akışı → `mascot:cursor`); fare hareket ederken animasyonlar duraklar.
+- **Tık:** "Merhaba abi" sesli (`packages/ui/public/merhaba-abi.wav`) + altyazı; altyazı 3 sn kalır, uzun cevaplar kısalır
+  (tam metin `yaren.log`'a yazılır).
+- **Kontroller:** sürükle-bırak, sağ tık menüsü (Gizle / Göster / Boyut / Ses Aç-Kapat / Durdur), çift tık gizle (tray'den geri aç),
+  Esc Esc → Sleep, tray'den Durdur. Konum KDE Wayland'da KWin pencere kuralıyla uygulanır (`~/.config/kwinrulesrc` → `[yaren-mascot]`).
+- **Çizim katmanı:** "tıkla" hedefine turuncu halka, hedefli tıklamada ("Bu buton") kutu, fare hareketinde ok; 1 sn sonra silinir.
+- **Kulak bağlantısı:** kulak dinlerken Listening, metin üretirken Working, bitince Completed, hata olursa Error; kulak yoksa Sleep.
+- API: `GET /mascot/status` · `POST /mascot/state` · `POST /mascot/say` · `POST /mascot/draw` · `GET /mascot/draws` ·
+  `GET /mascot/cursor` · `POST /mascot/cursor/feed` · `POST /mascot/stop`.
+
 ## İki Mod
 
 ### 1. Workspace Mode
@@ -101,6 +133,8 @@ packages/daemon/src/server.ts   HTTP + SSE + WS (127.0.0.1:4096)
   models.ts / models_stream.ts  Ollama → LM Studio → llama-server yedek zinciri, AbortController ile Durdur
   desktop.ts                    Ekran: portal → spectacle → grim · Girdi: ydotool · Pencere: KWin betiği
   security.ts / actions.ts      İzin modları, varsayılan DENY, dry-run, izin kartı, audit
+  voice.ts / voice-ear.ts       Sesli komut: whisper.cpp (kayıt) + Earlybird canlı kulak (mikrofon → worker → SSE)
+  voice/                        earlybird.py + earlybird_worker.py + model/ (MIT; venv kurulumu setup-venv.sh)
   sandbox.ts                    Ajan komutları + MCP: bwrap (ağsız, ~/.config ~/.ssh ~/.gnupg maskeli)
   terminal.ts                   Zsh PTY (Bun yerleşik PTY — node-pty'nin native derlemesi gerekmez)
   git.ts / sessions.ts          Worktree, session.json + diff.patch, SQLite
@@ -114,6 +148,7 @@ packaging/                      PKGBUILD, .desktop, systemd user servisi, DEB.md
 
 `GET /health` · `POST /chat/stream` (SSE; bağlantıyı kesmek ya da `POST /chat/stop` akışı durdurur) ·
 `POST /screen/capture` · `POST /input/mouse_move` · `POST /input/click` (izin kartı) · `POST /input/type` (izin kartı) ·
+`GET /voice/status` · `POST /voice/transcribe` · `POST /voice/ear/stream` (SSE canlı metin) · `POST /voice/ear/stop` ·
 `POST /terminal/create` + `WS /terminal/:id` · `GET /git/status` · `GET /mcp/tools`
 Ek: `/sessions`, `/permissions`, `/mode`, `/live`, `/models`, `/events` (SSE), `/audit`, `/settings`, `/window/active`.
 
@@ -140,6 +175,17 @@ Portal bind'ı reddederse yedek: *Sistem Ayarları → Klavye → Kısayollar �
 
 ## Bilinen sınırlar
 
+- **Maskot konumu (KDE Wayland):** Wayland istemcileri pencere konumunu kendisi seçemez; Electron `setPosition` etkisizdir
+  (ölçüm: pencere ortalanıyor, `getBounds()` x/y 0,0, `screen.getCursorScreenPoint()` 0,0 döner). Konum KWin pencere kuralıyla
+  verilir (`~/.config/kwinrulesrc` → `[yaren-mascot]`, `positionrule=2` Force; diğer kurallar korunur, KWin'e `reconfigure`
+  çağrılır) — ölçüm: kural KWin tarafında uygulanıyor. Sürükle-bırak kuralı günceller, konum ayarlara yazılır;
+  `YAREN_MASCOT_KWIN_RULE=0` kapatır. İmleç takibi daemon'un KWin akışından gelir. Çizim katmanı Electron'da wlr-layer-shell
+  olmadığı için şeffaf, tıklama geçiren, her zaman üstte bir overlay penceresidir (`[yaren-draw]` kuralıyla ekranın
+  sol-üstüne sabitlenir); 1 saniye sonra temizlenir.
+
+- Yerel kulak (Earlybird-29M) CPU'da çalışır: Python ortamı ~1.2 GB (torch CPU); ilk model yüklemesi bu makinede
+  ~30 sn sürer (oturum sonrası arka planda ısıtılır, `POST /voice/ear/prewarm`; `YAREN_VOICE_PREWARM=0` kapatır).
+  80 ms'lik adımlar gerçek zamana yakındır ama uzun konuşmada gecikme birikir; kısa komutlarda ~0.5-1.5 sn.
 - Aktif pencere yalnızca KWin'de okunur (betik + journal). wlroots/GNOME'da "Pencere okunamadı" der.
 - Portal ekran görüntüsü KDE'de ~4–5 sn sürer (spectacle de benzer); bu hız KDE tarafındadır.
 - Fare koordinatları KDE ölçeğine göre çevrilir (2880×1620 @1.25 → 2304×1296 mantıksal).

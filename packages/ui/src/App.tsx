@@ -3,14 +3,28 @@ import { actions } from "./actions";
 import { Chat } from "./components/Chat";
 import { Drawer } from "./components/Drawer";
 import { Hud } from "./components/Hud";
+import { Mascot } from "./components/Mascot";
+import { MascotDraw } from "./components/MascotDraw";
 import { Sidebar } from "./components/Sidebar";
 import { TopBar } from "./components/TopBar";
 import { Settings } from "./components/Settings";
 
-/** İki mod: Workspace (sol ağaç + orta sohbet + sağ çekmece) ve Dive HUD (yüzen kapsül). */
+/**
+ * Pencereler aynı UI paketini farklı `?mode=` ile açar:
+ *  - (yok): Workspace (sol ağaç + sohbet + çekmece)
+ *  - hud: Dive HUD (yüzen kapsül)
+ *  - mascot: FAZ 3 maskot penceresi
+ *  - draw: FAZ 3 şeffaf çizim katmanı (halka / kutu / ok)
+ */
 export function App() {
-  const isHudWindow = new URLSearchParams(location.search).get("mode") === "hud";
-  const [hud, setHud] = useState(isHudWindow);
+  const mode = new URLSearchParams(location.search).get("mode");
+  if (mode === "mascot") return <Mascot />;
+  if (mode === "draw") return <MascotDraw />;
+  return <Workspace hudWindow={mode === "hud"} />;
+}
+
+function Workspace({ hudWindow }: { hudWindow: boolean }) {
+  const [hud, setHud] = useState(hudWindow);
 
   useEffect(() => {
     document.body.classList.toggle("hud", hud);

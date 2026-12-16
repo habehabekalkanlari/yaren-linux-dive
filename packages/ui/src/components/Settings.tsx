@@ -28,12 +28,26 @@ export function Settings() {
   useEffect(() => {
     window.yaren?.onHotkeyStatus((s) => setHkStatus(s.ok ? `${s.accel} etkin (${s.via})` : `${s.accel} kaydedilemedi (${s.via})`));
   }, []);
-  const [voice, setVoice] = useState<{ ok: boolean; reason?: string; hint?: string; model?: string } | null>(null);
+  const [voice, setVoice] = useState<{
+    ok: boolean;
+    reason?: string;
+    hint?: string;
+    model?: string;
+    ear?: { ok: boolean; reason?: string; hint?: string; model?: string };
+  } | null>(null);
   const [snap, setSnap] = useState<{ enabled: boolean; live: boolean; mic: { available: boolean; source: string | null; reason: string } } | null>(null);
   useEffect(() => {
     if (!open) return;
     api<Health>("/health").then(setHealth).catch(() => setHealth(null));
-    api<{ ok: boolean; reason?: string; hint?: string; model?: string }>("/voice/status").then(setVoice).catch(() => setVoice(null));
+    api<{
+      ok: boolean;
+      reason?: string;
+      hint?: string;
+      model?: string;
+      ear?: { ok: boolean; reason?: string; hint?: string; model?: string };
+    }>("/voice/status")
+      .then(setVoice)
+      .catch(() => setVoice(null));
     api<{ enabled: boolean; live: boolean; mic: { available: boolean; source: string | null; reason: string } }>("/snap/status")
       .then(setSnap)
       .catch(() => setSnap(null));
@@ -101,7 +115,15 @@ export function Settings() {
 
             <div className="flex flex-col gap-1.5">
               <span className="label">Sesli komut (yerel)</span>
-              <span className={`mono ${voice?.ok ? "text-text" : "text-muted"}`}>{voice ? (voice.ok ? `whisper.cpp hazır · ${voice.model}` : voice.reason) : "…"}</span>
+              <span className={`mono ${voice?.ear?.ok ? "text-text" : "text-muted"}`}>
+                {voice ? (voice.ear?.ok ? `yerel kulak hazır · ${voice.ear.model}` : `yerel kulak: ${voice.ear?.reason ?? "?"}`) : "…"}
+              </span>
+              {voice && !voice.ear?.ok && voice.ear?.hint && (
+                <pre className="mono bg-term border border-line rounded-md p-2 text-muted whitespace-pre-wrap">{voice.ear.hint}</pre>
+              )}
+              <span className={`mono ${voice?.ok ? "text-text" : "text-muted"}`}>
+                {voice ? (voice.ok ? `whisper.cpp hazır · ${voice.model}` : `whisper.cpp: ${voice.reason}`) : "…"}
+              </span>
               {voice && !voice.ok && voice.hint && <pre className="mono bg-term border border-line rounded-md p-2 text-muted whitespace-pre-wrap">{voice.hint}</pre>}
             </div>
 

@@ -25,6 +25,23 @@ import { Proposals } from "./proposals";
 import { MultiRuns } from "./multirun";
 import { Scheduler } from "./scheduler";
 import { stripWakeWord, transcribe, voiceStatus } from "./voice";
+import { earStatus, EarSession, prewarmEar, stopEar } from "./voice-ear";
+import { isMascotState } from "../../ui/src/mascotLogic";
+import {
+  activeDraws,
+  cursorFeedActive,
+  cursorInfo,
+  mascotChatEvent,
+  mascotChatStart,
+  mascotDrawRaw,
+  mascotEarEvent,
+  mascotSay,
+  mascotState,
+  setMascotEmitter,
+  setMascotState,
+  startCursorFeed,
+  stopCursorFeed,
+} from "./mascot";
 import { pty } from "./pty-manager";
 import { SnapFeature } from "./snap";
 
@@ -36,6 +53,7 @@ const subscribers = new Set<(ev: string, data: unknown) => void>();
 const broadcast = (ev: string, data: unknown) => {
   for (const s of subscribers) s(ev, data);
 };
+setMascotEmitter(broadcast); // maskot olayları (mascot:state / say / draw / cursor) /events'e gider
 const sec = new Security(db, broadcast);
 const sessions = new Sessions(db, broadcast);
 const proposals = new Proposals(db, broadcast);
@@ -51,8 +69,17 @@ async function runInBackground(sessionId: string, text: string, origin: "voice" 
   const ctrl = new AbortController();
   sessions.running.set(sessionId, ctrl);
   sessions.changed();
+  mascotChatStart();
   try {
-    await runChat(deps, { session: sessionId, text, origin }, (ev, data) => broadcast(`chat:${ev}`, { session: sessionId, ...(data as object) }), ctrl.signal);
+    await runChat(
+      deps,
+      { session: sessionId, text, origin },
+      (ev, data) => {
+        broadcast(`chat:${ev}`, { session: sessionId, ...(data as object) });
+        mascotChatEvent(ev, data);
+      },
+      ctrl.signal,
+    );
   } finally {
     if (sessions.running.get(sessionId) === ctrl) sessions.running.delete(sessionId);
     await sessions.snapshot(sessionId).catch(() => {});
@@ -155,7 +182,24 @@ function guard(req: Request): Response | null {
 
 /* ---------- ayarlar ---------- */
 const DEFAULT_SETTINGS = { hotkey: "Super+Space", captureMaxEdge: 1280, snapEnabled: false };
-const settings = () => ({ ...DEFAULT_SETTINGS, ...getSetting<Record<string, unknown>>(db, "app", {}) });
+
+/** Maskot ayarları (FAZ 3): boyut 48..192 (varsayılan 96), ses, gizli, konum. */
+function mascotSettings(raw: unknown) {
+  const m = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  const size = typeof m.size === "number" && Number.isFinite(m.size) ? Math.max(48, Math.min(192, Math.round(m.size))) : 96;
+  return {
+    enabled: m.enabled !== false,
+    hidden: m.hidden === true,
+    size,
+    sound: m.sound !== false,
+    x: typeof m.x === "number" && Number.isFinite(m.x) ? Math.round(m.x) : (null as number | null),
+    y: typeof m.y === "number" && Number.isFinite(m.y) ? Math.round(m.y) : (null as number | null),
+  };
+}
+const settings = () => {
+  const saved = getSetting<Record<string, unknown>>(db, "app", {});
+  return { ...DEFAULT_SETTINGS, ...saved, mascot: mascotSettings(saved.mascot) };
+};
 
 /** Parmak şıklatma: ayar açıksa mikrofon dinlenir; varsayılan KAPALI. */
 const snap = new SnapFeature({ sec, enabled: () => settings().snapEnabled === true });
@@ -372,7 +416,7 @@ on("PATCH", "/schedules/:id", async (req, _u, [id]) => {
 on("DELETE", "/schedules/:id", (_r, _u, [id]) => (scheduler.remove(id), json({ ok: true })));
 
 /* ---- Sesli komut (yerel whisper.cpp) ---- */
-on("GET", "/voice/status", () => json(voiceStatus()));
+on("GET", "/voice/status", () => json({ ...voiceStatus(), ear: earStatus() }));
 on("POST", "/voice/transcribe", async (req) => {
   // Ses gövdesi ham ikili gönderilir (JSON değil); köken guard'ı zaten uygulandı
   const mime = req.headers.get("x-audio-type") ?? "audio/webm";
@@ -381,6 +425,103 @@ on("POST", "/voice/transcribe", async (req) => {
   if (!r.ok) return json(r, 422);
   const text = stripWakeWord(r.text);
   return json({ ok: true, raw: r.text, text });
+});
+
+/* ---- Yerel kulak (Earlybird-29M, canlı): mikrofon (parec) → worker → SSE ---- */
+let earSess: EarSession | null = null;
+on("GET", "/voice/ear/status", () => json(earStatus()));
+on("POST", "/voice/ear/prewarm", () => json({ ok: prewarmEar() }));
+on("POST", "/voice/ear/stop", () => {
+  const e = earSess;
+  if (!e) return json({ ok: true, stopping: false });
+  void e.finish().catch(() => {});
+  return json({ ok: true, stopping: true });
+});
+on("POST", "/voice/ear/stream", () => {
+  if (earSess?.active) return bad("Zaten dinliyorum — önce bitir", 409);
+  const st = earStatus();
+  if (!st.ok) return bad([st.reason, st.hint].filter(Boolean).join(" — "), 503);
+  let sess: EarSession | null = null;
+  return sse(
+    async (emit) => {
+      sess = new EarSession((e) => {
+        if (e.ev === "update") {
+          const text = stripWakeWord(e.text);
+          emit("update", { t: e.t, text, raw: e.text, words: e.words, guess: e.guess });
+          mascotEarEvent("update", text);
+        } else if (e.ev === "final") {
+          const text = stripWakeWord(e.text);
+          emit("final", { t: e.t, text, raw: e.text, words: e.words, guess: e.guess });
+          mascotEarEvent("final", text);
+        } else if (e.ev === "error") {
+          emit("error", { message: e.message });
+          mascotEarEvent("error", e.message);
+        } else {
+          emit(e.ev, e);
+          mascotEarEvent(e.ev);
+        }
+      });
+      earSess = sess;
+      const r = sess.start();
+      if (!r.ok) {
+        if (earSess === sess) earSess = null;
+        return;
+      }
+      await sess.done;
+      if (earSess === sess) earSess = null;
+    },
+    {
+      onClose: () => {
+        // İstemci akış ortasında koptuysa süreçleri hemen öldür; normal bitişte (final) etkisizdir.
+        if (sess?.active) sess.cancel();
+      },
+    },
+  );
+});
+
+/* ---- Maskot (FAZ 3): durum, altyazı, çizim, imleç akışı ---- */
+on("GET", "/mascot/status", () => {
+  const st = mascotState();
+  const ear = earStatus();
+  // Kulak yoksa maskot Sleep'te kalır (hata uydurma yok); süren görev varsa görünür durum korunur.
+  const state = ear.ok || st.state === "working" ? st.state : "sleep";
+  return json({ ...st, state, ear: { ok: ear.ok, reason: ear.reason }, cursor: cursorInfo(), settings: settings().mascot });
+});
+on("POST", "/mascot/state", async (req) => {
+  const b = await body(req);
+  if (!isMascotState(b.state)) return bad("state: idle | listening | working | completed | error | sleep");
+  const state = setMascotState(b.state, { text: typeof b.text === "string" ? b.text : undefined });
+  return json({ ok: true, state });
+});
+on("POST", "/mascot/say", async (req) => {
+  const b = await body(req);
+  const r = mascotSay(String(b.text ?? ""));
+  return r.ok ? json(r) : bad(r.error);
+});
+on("POST", "/mascot/draw", async (req) => {
+  const b = await body(req);
+  const r = mascotDrawRaw(b);
+  return r ? json({ ok: true, ...r }) : bad("Geçersiz çizim: kind ring|box|arrow ve mantıksal koordinatlar (x, y)");
+});
+on("GET", "/mascot/draws", () => json({ draws: activeDraws() }));
+on("GET", "/mascot/cursor", () => json(cursorInfo()));
+on("POST", "/mascot/cursor/feed", async (req) => {
+  const b = await body(req);
+  if (b.on === false) {
+    stopCursorFeed();
+    return json({ ok: true, active: false });
+  }
+  const r = await startCursorFeed();
+  return json({ ok: r.ok, active: cursorFeedActive(), cursor: cursorInfo(), ...(r.reason ? { error: r.reason } : {}) }, r.ok ? 200 : 503);
+});
+on("POST", "/mascot/stop", () => {
+  // Killswitch: dinlemeyi kes, maskot Sleep'e geçer (LED söner).
+  earSess?.cancel();
+  earSess = null;
+  stopCursorFeed();
+  setMascotState("sleep");
+  mascotSay("durdu abi");
+  return json({ ok: true, state: "sleep" });
 });
 
 /* ---- sohbet ---- */
@@ -392,11 +533,20 @@ on("POST", "/chat/stream", async (req) => {
   const ctrl = new AbortController();
   sessions.running.set(b.session, ctrl);
   sessions.changed();
+  mascotChatStart();
   return sse(
     async (emit) => {
       try {
         const origin = b.origin === "voice" ? "voice" : undefined;
-        await runChat(deps, { session: b.session, text: b.text, capture: !!b.capture, origin, reasoning: b.reasoning }, emit, ctrl.signal);
+        await runChat(
+          deps,
+          { session: b.session, text: b.text, capture: !!b.capture, origin, reasoning: b.reasoning },
+          (ev, data) => {
+            emit(ev, data);
+            mascotChatEvent(ev, data);
+          },
+          ctrl.signal,
+        );
       } finally {
         if (sessions.running.get(b.session) === ctrl) sessions.running.delete(b.session);
         // Her durumda (bitti / Durdur / model yok / hata) session.json + diff.patch diske yazılır
@@ -502,6 +652,20 @@ on("POST", "/settings", async (req) => {
   if (typeof b.hotkey === "string" && /^[A-Za-z0-9+ ]{3,40}$/.test(b.hotkey)) next.hotkey = b.hotkey;
   if (typeof b.captureMaxEdge === "number") next.captureMaxEdge = Math.max(640, Math.min(2880, b.captureMaxEdge));
   if (typeof b.snapEnabled === "boolean") next.snapEnabled = b.snapEnabled;
+  if (b.mascot && typeof b.mascot === "object") {
+    const cur = settings().mascot;
+    const m = b.mascot as Record<string, unknown>;
+    const nm = { ...cur };
+    if (typeof m.enabled === "boolean") nm.enabled = m.enabled;
+    if (typeof m.hidden === "boolean") nm.hidden = m.hidden;
+    if (typeof m.sound === "boolean") nm.sound = m.sound;
+    if (typeof m.size === "number" && Number.isFinite(m.size)) nm.size = Math.max(48, Math.min(192, Math.round(m.size)));
+    if (typeof m.x === "number" && Number.isFinite(m.x)) nm.x = Math.round(m.x);
+    if (m.x === null) nm.x = null;
+    if (typeof m.y === "number" && Number.isFinite(m.y)) nm.y = Math.round(m.y);
+    if (m.y === null) nm.y = null;
+    next.mascot = nm;
+  }
   setSetting(db, "app", next);
   if (typeof b.snapEnabled === "boolean") snap.applySetting(next.snapEnabled === true);
   broadcast("settings", next);
@@ -528,6 +692,7 @@ const MIME: Record<string, string> = {
   ".woff": "font/woff",
   ".svg": "image/svg+xml",
   ".png": "image/png",
+  ".wav": "audio/wav",
 };
 const CSP = [
   "default-src 'self'",
@@ -617,6 +782,10 @@ async function shutdown() {
   shuttingDown = true;
   scheduler.stop();
   for (const c of sessions.running.values()) c.abort();
+  earSess?.cancel();
+  earSess = null;
+  stopEar();
+  stopCursorFeed();
   pty.killAll();
   stopAllMcp();
   await stopWindowWatcher().catch(() => {}); // KWin betiğini kaldır, journalctl takipçisini kapat

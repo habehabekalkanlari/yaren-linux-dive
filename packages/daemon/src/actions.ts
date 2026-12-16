@@ -2,6 +2,7 @@ import { audit } from "./audit";
 import {
   execInput,
   inputCommandText,
+  lastPointerPosition,
   logicalToPhysical,
   planClick,
   planMouseMove,
@@ -13,6 +14,7 @@ import {
   type ScreenGeometry,
 } from "./desktop";
 import { callTool } from "./mcp";
+import { mascotActionDraw } from "./mascot";
 import type { Proposals } from "./proposals";
 import { sandboxExec } from "./sandbox";
 import { commandTouchesDenied, decisionText, isAllowed, type ActionKind, type Security } from "./security";
@@ -115,6 +117,7 @@ export async function runAction(a: Action, ctx: ActionCtx): Promise<ActionResult
     geo = await readScreenGeometry();
     scale = await screenScale();
     const toPhys = (x: number, y: number) => logicalToPhysical(x, y, scale);
+    const before = lastPointerPosition();
     if (a.center) {
       const phys = toPhys(geo.centerX, geo.centerY);
       act = { ...a, x: phys.x, y: phys.y, center: undefined, coord: undefined };
@@ -122,6 +125,8 @@ export async function runAction(a: Action, ctx: ActionCtx): Promise<ActionResult
         `Ekran okundu: ${geo.width}x${geo.height} mantıksal (${geo.source}) → merkez (${geo.centerX}, ${geo.centerY}) → fiziksel (${phys.x}, ${phys.y}) [ölçek ${scale}]`,
         "info",
       );
+      // FAZ 3 çizim katmanı: hedefi göster (halka/kutu/ok) — mantıksal piksel
+      try { mascotActionDraw({ action: a.action, x: geo.centerX, y: geo.centerY, target: a.target, from: before ?? undefined }); } catch {}
     } else if (a.x !== undefined && a.y !== undefined) {
       // Buraya gelen koordinat HER ZAMAN mantıksaldır (görüntü px ise agent.mapToScreen tek kez çevirmiştir).
       // Buradaki tek çeviri: mantıksal → fiziksel = × ekran ölçeği (1.25). Görüntü ölçeği burada ASLA kullanılmaz.
@@ -131,6 +136,7 @@ export async function runAction(a: Action, ctx: ActionCtx): Promise<ActionResult
         `Koordinat: mantıksal (${a.x}, ${a.y}) → fiziksel (${phys.x}, ${phys.y}) [ölçek ${scale}]`,
         "info",
       );
+      try { mascotActionDraw({ action: a.action, x: a.x, y: a.y, target: a.target, from: before ?? undefined }); } catch {}
     } else if (!geo.ok) {
       ctx.step?.(`Ekran geometrisi okunamadı; varsayılan 2304x1296 / merkez (1152, 648) kullanılıyor`, "info");
     }

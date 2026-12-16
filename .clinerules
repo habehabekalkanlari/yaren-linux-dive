@@ -22,6 +22,48 @@
   dry-run başlar, canlı modu AÇAMAZ, her eylem izin kartı bekler.
 - Sesli komut: kayıt tarayıcıda (mikrofon izni kullanıcı düğmeye basınca), çeviri daemon'da YEREL whisper.cpp.
   whisper yoksa / mikrofon kapalıysa açıkça söylenir; metin UYDURULMAZ.
+- Yerel kulak (canlı ses): `packages/daemon/src/voice/` — Earlybird-29M (MIT, Moonshine streaming; `earlybird.py` +
+  `earlybird_worker.py` + `model/`). Python venv `~/.local/share/yaren-linux-dive/voice/venv` (torch CPU, transformers>=5,
+  numpy, safetensors); kurulum `bash packages/daemon/src/voice/setup-venv.sh`. Canlı dinleme yalnızca kullanıcı başlatınca:
+  daemon mikrofonu (parec → arecord, 16 kHz mono s16le) → worker stdin → stdout JSON satırları (ready/update/final/error)
+  → SSE `POST /voice/ear/stream` (uyandırma kelimesi atılır). `POST /voice/ear/stop` mikrofonu kapatır, worker kalan sesi
+  çözer → `final`. Bağlantı koparsa süreçler öldürülür. `GET /voice/status` içindeki `ear` alanı (ve `/voice/ear/status`)
+  model/venv/mikrofon yoksa açıkça söyler; metin UYDURULMAZ. Test kancaları: `YAREN_VOICE_PYTHON`,
+  `YAREN_VOICE_MODEL_DIR`, `YAREN_VOICE_MIC_CMD`, `YAREN_VOICE_THREADS`. Worker testi:
+  `voice/venv/bin/python earlybird_worker.py --wav 16k_mono.wav`.
+- Maskot (FAZ 3): `packages/desktop/mascot.mjs` (Electron penceresi + çizim katmanı; `?mode=mascot` / `?mode=draw`),
+  `packages/desktop/mascot-policy.mjs` (saf pencere politikası), `packages/ui/src/components/Mascot.tsx` + `MascotDraw.tsx`,
+  `packages/ui/src/mascotLogic.ts` (saf durum/çizim/fare mantığı), daemon `mascot.ts`.
+  - Tasarım `~/Yaren-mascot/index.html`'deki robot kafası korunur (yeniden çizilmez). Cam efektli yuvarlak kare çerçeve;
+    obsidian token'ları + LED durum renkleri; parlak beyaz/neon yok. Varsayılan boyut 96x96 (48..192, menüden 64/96/128/160).
+  - Durumlar: idle (Knight Rider turuncu tarama), listening ("dinliyorum", yeşil yanıp söner), working ("bakıyorum abi", turuncu döner),
+    completed ("bitti abi", yeşil sabit), error ("olmadı abi, bak", kırmızı), sleep (LED sönük, gözler kapalı).
+  - Tık: "Merhaba abi" sesli (`packages/ui/public/merhaba-abi.wav`; Ses kapalıysa sadece altyazı) + balon/altyazı 3 sn.
+    Altyazı `SUBTITLE_MS=3000`; uzun cevap 120 karaktere kısaltılır, TAM metin `[mascot] cevap:` olarak yaren.log'a yazılır.
+  - Sürükle-bırak: renderer `yaren:mascot-move` → ana süreç `setPosition` + ayarlara x/y. Wayland notu (ölçüldü): Electron
+    `setPosition` KDE Wayland'da etkisizdir (pencere ortalanır, `getBounds()` x/y=0,0). Konum `packages/desktop/kwin-rules.mjs` ile
+    KWin pencere kuralına yazılır: `~/.config/kwinrulesrc` → `[yaren-mascot]` (title "Yaren Maskot", titlematch=2 substring,
+    position=x,y, positionrule=2 Force) + `[General]` `Order` listesi (eski `rules`/`count` `Order`'a taşınır; diğer kurallar korunur)
+    + KWin `reconfigure` (qdbus6 → qdbus → gdbus). Ölçüldü: kural KWin tarafında uygular (2040,1092 → x=2040,y=1092).
+    Kural pencere eşlenmeden önce yazılır; sürüklemede en çok ~120ms'de bir yazılır (throttle), `mascot-bounds` isteğinde hemen
+    yazılır (`flushKwinRule`);
+    Wayland'da `bounds()` Electron'dan değil izlenen `pos`'tan x/y döner. `YAREN_MASCOT_KWIN_RULE=0` kapatır, `=1` zorlar;
+    `YAREN_KWINRULES_PATH`, `YAREN_KWIN_RECONFIGURE=0` test kancaları (kural yazılamazsa loglanır, sessiz yutulmaz).
+  - Sağ tık menüsü: Gizle / Göster / Boyut / Ses Aç-Kapat / Durdur. Çift tık: gizle; tray "Maskotu Göster" geri açar.
+  - Esc Esc (1 sn) → `POST /mascot/stop` → Sleep. Fare hareket edince animasyonlar duraklar (`pausedByPointer`); izin beklerken sakin.
+  - İmleç: Electron `screen.getCursorScreenPoint()` Wayland'da 0,0 döner → daemon KWin betiği `workspace.cursorPosChanged` + kalıcı
+    `journalctl -f` (KWin'de setTimeout/setInterval YOK — ölçüldü) → `mascot:cursor` SSE (en çok ~20/s; `YAREN_MASCOT_CURSOR=0` kapatır).
+  - Çizim (`mascot:draw`: ring/box/arrow, mantıksal px) → `?mode=draw` şeffaf, tıklama geçiren, her zaman üstte katman; `DRAW_MS=1000`
+    sonra silinir. `runAction` click/mouse_move hedefinde otomatik (target → kutu, hedefsiz → halka, hareket → ok; `YAREN_MASCOT_DRAW=0` kapatır).
+    Not: Electron wlr-layer-shell sunmaz → şeffaf overlay penceresi kullanılır (KWin betiği pencere taşıyamaz; x/y salt-okunur — ölçüldü).
+    Çizim katmanı KDE Wayland'da `[yaren-draw]` kuralıyla (title "Yaren Çizim", position=ekran sol-üstü, positionrule=2) sabitlenir.
+  - Kulak bağlantısı: ear ready→listening, update metin→working, final→completed (+altyazı), error→error; kulak yoksa `/mascot/status` sleep der.
+  - Testler: `packages/daemon/test/mascot.test.ts` (saf mantık + politika + daemon API/SSE + kulak akışı + aksiyon çizimi).
+  Model hazır (`ready`) olmadan mikrofon AÇILMAZ (yükleme sırasındaki ses kuyruğa girip gecikmesin).
+  Yükleme yavaş (ölçüm: i5-7400/HDD — torch+transformers import ~19 sn, ilk model yükleme ~28-32 sn;
+  80 ms'lik adım ~130-150 ms, 1 thread; 4 thread daha yavaş) → oturum bitince worker arka planda yeniden
+  ısıtılır (`prewarmEar`, TTL 10 dk; `POST /voice/ear/prewarm`; `YAREN_VOICE_PREWARM=0` kapatır), sıcak worker
+  sonraki oturuma anında bağlanır. Uzun konuşmada gecikme birikir; kısa komutlarda ~0.5-1.5 sn.
 - LeWM-mini (`packages/daemon/src/lewm-mini/`): LeWorldModel mantığının küçük, bağımlılıksız TS/Bun kopyası — encoder+projector,
   action koşullu predictor+pred_proj, kayıp = pred MSE + λ·SIGReg (Epps–Pulley, knots=17), CEM planlama. ~1.14M param, CPU.
   Görev 1: ekran karesi → sonraki latent (hazır CIFAR-10 100 görüntü + kaydırma eylemi). Görev 2: domates "yarın çürür mü?"

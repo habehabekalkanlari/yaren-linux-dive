@@ -12,3 +12,7 @@ packages/ui/dist/
 /packaging/*.tar.gz
 *.pkg.tar.*
 .DS_Store
+# Yerel kulak model ağırlıkları (setup-venv.sh indirir; repoya girmez, ~17MB)
+packages/daemon/src/voice/model/
+__pycache__/
+*.pyc

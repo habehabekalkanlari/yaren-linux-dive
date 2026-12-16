@@ -5,6 +5,7 @@
 import { existsSync } from "node:fs";
 import { join, normalize } from "node:path";
 import { runAction, validateAction } from "./actions";
+import { installLogCapture } from "./logging";
 import { runChat } from "./agent";
 import { audit, tailAudit } from "./audit";
 import { listSkills, SLASH_COMMANDS } from "./composer";
@@ -556,6 +557,8 @@ function serveStatic(pathname: string): Response {
 type WsData = { term: string; detach?: () => void };
 
 export function start(port = PORT) {
+  // Tüm daemon konsol çıktısı tek dosyaya: <veri>/logs/yaren.log (audit.log ayrı kalır)
+  installLogCapture("daemon");
   const server = Bun.serve<WsData>({
     hostname: HOST, // ASLA 0.0.0.0
     port,

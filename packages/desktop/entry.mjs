@@ -7,6 +7,10 @@ import { DAEMON, ensureDaemon, hardenContents, lockNetwork } from "./daemon-boot
 import { QuakeHud } from "./quake-mode.mjs";
 import { onHudHide, onHudShow } from "./hud-policy.mjs";
 import { createTray } from "./tray.mjs";
+import { installDesktopLog } from "./log.mjs";
+
+// Masaüstü logları daemon ile aynı dosyaya: ~/.local/share/yaren-linux-dive/logs/yaren.log
+installDesktopLog("desktop");
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = process.env.YAREN_ROOT || join(HERE, "..", "..");

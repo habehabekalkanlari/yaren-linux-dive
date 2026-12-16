@@ -146,8 +146,21 @@ packaging/                      PKGBUILD, .desktop, systemd user servisi, DEB.md
 `POST /screen/capture` · `POST /input/mouse_move` · `POST /input/click` (izin kartı) · `POST /input/type` (izin kartı) ·
 `GET /voice/status` · `POST /voice/transcribe` · `POST /voice/ear/stream` (SSE canlı metin) · `POST /voice/ear/stop` ·
 `GET /tts/status` · `POST /tts/say` · `POST /tts/stop` · `GET /presence/status` ·
-`POST /terminal/create` + `WS /terminal/:id` · `GET /git/status` · `GET /mcp/tools`
+`POST /terminal/create` + `WS /terminal/:id` · `GET /git/status` · `GET /mcp/tools` ·
+`GET /agent/tasks` · `POST /agent/tasks` (dry-run plan) · `GET /agent/tasks/:id` ·
+`POST /agent/tasks/:id/confirm` · `POST /agent/tasks/:id/pause` · `POST /agent/tasks/:id/resume` · `POST /agent/tasks/:id/cancel`
 Ek: `/sessions`, `/permissions`, `/mode`, `/live`, `/models`, `/events` (SSE), `/audit`, `/settings`, `/window/active`.
+
+### Ajan görev çekirdeği (FAZ A)
+
+`packages/daemon/src/agent.ts` içinde %100 yerel görev modeli (`AgentTask` / `AgentStep`). Durumlar:
+`plan | waiting_confirm | running | paused | done | failed | cancelled`. Adımlar yalnızca
+`read | search | write_draft | open | plan_only` — gönderme/silme/takvim değiştirme gibi kritik eylem yok.
+`POST /agent/tasks` sadece dry-run planı üretir (yan etki yok); kullanıcı `confirm` demeden hiçbir adım çalışmaz.
+`read`/`search`/`write_draft` worktree içinde ve varsayılan DENY yolları kapalıdır; `write_draft` yalnızca
+`.yaren-drafts/` altına yeni dosya yazar (üzerine yazmaz). `open` adımı ilk onayda `needs_confirm` +
+`waiting_confirm` olur ve ikinci onay ister. Değişiklikler `/events` üzerinden `agent:task` SSE olayıyla yayınlanır.
+Not: görevler şimdilik bellekte tutulur (daemon yeniden başlayınca silinir).
 
 ## Güvenlik modeli
 

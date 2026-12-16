@@ -150,6 +150,14 @@
   Bağlantıyı Kaldır (aktif görev durur). General: Ada konumu, Başlangıçta çalıştır, Şeffaflık, Hareketi azalt,
   Tray'de göster (+ mevcut kısayol/snap/zamanlama). Onboarding: Agent(0)/Permissions(1)/Voice(2), akış A/B,
   STT hazır olmadan tamamlanamaz, sır içeren durum yazısı "Bu makinede bağlı" olur, panel Permissions'ta açılır.
+- **Ajan görev çekirdeği (FAZ A)**: `agent.ts` `AgentTasks` — `AgentTask` (`id,title,status,steps,createdAt`) ve
+  `AgentStep` (`id,text,action,status`); durumlar `plan|waiting_confirm|running|paused|done|failed|cancelled`,
+  eylemler yalnızca `read|search|write_draft|open|plan_only` (gönderme/silme/takvim YOK; bilinmeyen eylem 400).
+  `POST /agent/tasks` dry-run planı üretir, yan etki YOK; `confirm` olmadan adım çalışmaz. `read`/`search`/`write_draft`
+  worktree içinde ve DENY yolları kapalı; `write_draft` `.yaren-drafts/` altına yeni dosya yazar (ezmez);
+  `open` ilk onayda `needs_confirm`+`waiting_confirm`, ikinci onayda açılır. `pause/resume/cancel`; SSE `agent:task`;
+  API: `GET/POST /agent/tasks`, `GET /agent/tasks/:id`, `POST /agent/tasks/:id/{confirm,pause,resume,cancel}`.
+  Görevler bellekte (kalıcı değil). Test: `agent-core.test.ts`.
 - **Hafıza**: `daemon/src/memory.ts` — DATA_DIR/memory.sqlite3, WAL + FTS5 + foreign_keys + busy_timeout 2000;
   tasks / note_files (UNIQUE(task_id,scope_kind,key_path)) / history_entries / note_search; kapsam
   preference/global → task_id=0, task(id) → >0; durumlar active/paused/interrupted/completed;

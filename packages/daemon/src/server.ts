@@ -6,7 +6,7 @@ import { existsSync } from "node:fs";
 import { join, normalize } from "node:path";
 import { runAction, validateAction } from "./actions";
 import { installLogCapture } from "./logging";
-import { runChat } from "./agent";
+import { AgentTasks, runChat } from "./agent";
 import { audit, tailAudit } from "./audit";
 import { listSkills, SLASH_COMMANDS } from "./composer";
 import { ALLOWED_HOSTS, ALLOWED_ORIGINS, AUDIT_PATH, CONTEXT_WARN_TOKENS, DATA_DIR, HOST, PORT, UI_DIST, WORKTREE_ROOT } from "./config";
@@ -103,6 +103,8 @@ const sessions = new Sessions(db, broadcast);
 const proposals = new Proposals(db, broadcast);
 const deps = { sessions, sec, broadcast, db, proposals };
 const multiruns = new MultiRuns(deps);
+/** FAZ A: yerel ajan görev çekirdeği (dry-run plan → onay → adımlar). */
+const agentTasks = new AgentTasks(broadcast);
 
 /**
  * Arka planda sohbet başlat (zamanlanmış görev, sesli komut). /chat/stream ile aynı yol:
@@ -844,6 +846,45 @@ on("POST", "/snap/test", async (req) => {
   } catch {}
   const r = await snap.simulate({ silence: b?.silence === true });
   return json(r, r.status === "ignored" ? 409 : r.status === "error" ? 500 : 200);
+});
+
+/* ---- Ajan görev çekirdeği (FAZ A): dry-run plan → onay → güvenli adımlar ---- */
+on("GET", "/agent/tasks", () => json({ tasks: agentTasks.list() }));
+on("GET", "/agent/tasks/:id", (_r, _u, [id]) => {
+  const task = agentTasks.get(id);
+  return task ? json({ task }) : bad("Görev yok", 404);
+});
+on("POST", "/agent/tasks", async (req) => {
+  const b = await body(req);
+  const sessionId = typeof b.session === "string" ? b.session : typeof b.sessionId === "string" ? b.sessionId : null;
+  const s = sessionId ? sessions.get(sessionId) : null;
+  if (sessionId && !s) return bad("Oturum yok", 404);
+  const wt =
+    typeof b.worktree === "string" ? b.worktree : typeof b.root === "string" ? b.root : typeof b.cwd === "string" ? b.cwd : (s?.worktree ?? null);
+  const r = agentTasks.create({
+    title: typeof b.title === "string" ? b.title : undefined,
+    text: typeof b.text === "string" ? b.text : typeof b.goal === "string" ? b.goal : undefined,
+    steps: b.steps,
+    session: sessionId,
+    worktree: wt,
+  });
+  return r.ok ? json({ task: r.task }) : bad(r.error, 400);
+});
+on("POST", "/agent/tasks/:id/confirm", async (_r, _u, [id]) => {
+  const r = await agentTasks.confirm(id);
+  return r.ok ? json({ task: r.task }) : bad(r.error, r.code ?? 400);
+});
+on("POST", "/agent/tasks/:id/pause", (_r, _u, [id]) => {
+  const r = agentTasks.pause(id);
+  return r.ok ? json({ task: r.task }) : bad(r.error, r.code ?? 400);
+});
+on("POST", "/agent/tasks/:id/resume", async (_r, _u, [id]) => {
+  const r = await agentTasks.resume(id);
+  return r.ok ? json({ task: r.task }) : bad(r.error, r.code ?? 400);
+});
+on("POST", "/agent/tasks/:id/cancel", (_r, _u, [id]) => {
+  const r = agentTasks.cancel(id);
+  return r.ok ? json({ task: r.task }) : bad(r.error, r.code ?? 400);
 });
 
 /* ---------- statik UI ---------- */

@@ -11,7 +11,7 @@ import { audit, tailAudit } from "./audit";
 import { listSkills, SLASH_COMMANDS } from "./composer";
 import { ALLOWED_HOSTS, ALLOWED_ORIGINS, AUDIT_PATH, CONTEXT_WARN_TOKENS, DATA_DIR, HOST, PORT, UI_DIST, WORKTREE_ROOT } from "./config";
 import { getSetting, openDb, setSetting } from "./db";
-import { activeWindow, captureScreen, lastPointerPosition, readScreenGeometry, rememberForeignWindow, screenScale, ydotoolStatus } from "./desktop";
+import { activeWindow, captureScreen, lastPointerPosition, readScreenGeometry, rememberForeignWindow, screenScale, which, ydotoolStatus } from "./desktop";
 import { sniffContext, startWindowWatcher, stopWindowWatcher } from "./context-sniffer";
 import { status as gitStatus } from "./git";
 import { listAllTools, stopAllMcp } from "./mcp";
@@ -44,9 +44,22 @@ import {
 } from "./mascot";
 import { pty } from "./pty-manager";
 import { SnapFeature } from "./snap";
+import { MemoryStore, NOTE_SCOPES, TASK_STATES, memoryPath, type NoteScope, type TaskState } from "./memory";
+import {
+  ONBOARDING_STEPS,
+  PERMISSION_DECISIONS,
+  PERMISSION_ITEMS,
+  canCompleteOnboarding,
+  detectOnboardingFlow,
+  onboardingStepOnSettingsOpen,
+  sanitizeCredentialFreeStatus,
+} from "./onboarding";
+import { SPEC_TIMING, predictSpeculativeIntent, preparePlan, speculativePrewarmEnabled } from "./speculation";
+import { classifyConfirmationReply } from "./safety";
 
 const VERSION = "0.1.0";
 const db = openDb();
+const memory = new MemoryStore(memoryPath());
 
 /* ---------- olay yayını (UI'nın /events SSE aboneleri) ---------- */
 const subscribers = new Set<(ev: string, data: unknown) => void>();
@@ -181,7 +194,16 @@ function guard(req: Request): Response | null {
 }
 
 /* ---------- ayarlar ---------- */
-const DEFAULT_SETTINGS = { hotkey: "Super+Space", captureMaxEdge: 1280, snapEnabled: false };
+const DEFAULT_SETTINGS = {
+  hotkey: "Super+Space",
+  captureMaxEdge: 1280,
+  snapEnabled: false,
+  /** Ada (Floating Island): konum presetleri bottomCenter/topCenter, palet Dusk/Mist/Graphite. */
+  island: { preset: "bottomCenter", palette: "Graphite", reduceMotion: false, reduceTransparency: false, launchAtStartup: false, trayVisible: true },
+  /** Agent: Hızlı / Planlama model seçimi (Cloudglide'daki model satırı karşılığı). */
+  agentMode: "fast",
+  onboarding: { completed: false, step: "permissions" },
+};
 
 /** Maskot ayarları (FAZ 3): boyut 48..192 (varsayılan 96), ses, gizli, konum. */
 function mascotSettings(raw: unknown) {
@@ -196,9 +218,38 @@ function mascotSettings(raw: unknown) {
     y: typeof m.y === "number" && Number.isFinite(m.y) ? Math.round(m.y) : (null as number | null),
   };
 }
+
+function islandSettings(raw: unknown) {
+  const i = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  const d = DEFAULT_SETTINGS.island;
+  return {
+    preset: i.preset === "topCenter" ? "topCenter" : "bottomCenter",
+    palette: i.palette === "Dusk" || i.palette === "Mist" || i.palette === "Graphite" ? i.palette : d.palette,
+    reduceMotion: i.reduceMotion === true,
+    reduceTransparency: i.reduceTransparency === true,
+    launchAtStartup: i.launchAtStartup === true,
+    trayVisible: i.trayVisible !== false,
+  };
+}
+
+function onboardingSettings(raw: unknown) {
+  const o = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  return {
+    completed: o.completed === true,
+    step: o.step === "agent" || o.step === "voice" ? o.step : "permissions",
+  };
+}
+
 const settings = () => {
   const saved = getSetting<Record<string, unknown>>(db, "app", {});
-  return { ...DEFAULT_SETTINGS, ...saved, mascot: mascotSettings(saved.mascot) };
+  return {
+    ...DEFAULT_SETTINGS,
+    ...saved,
+    island: islandSettings(saved.island),
+    onboarding: onboardingSettings(saved.onboarding),
+    agentMode: saved.agentMode === "plan" ? "plan" : "fast",
+    mascot: mascotSettings(saved.mascot),
+  };
 };
 
 /** Parmak şıklatma: ayar açıksa mikrofon dinlenir; varsayılan KAPALI. */
@@ -666,10 +717,145 @@ on("POST", "/settings", async (req) => {
     if (m.y === null) nm.y = null;
     next.mascot = nm;
   }
+  if (b.island && typeof b.island === "object") {
+    next.island = islandSettings({ ...settings().island, ...(b.island as Record<string, unknown>) });
+  }
+  if (b.agentMode === "fast" || b.agentMode === "plan") next.agentMode = b.agentMode;
+  if (b.onboarding && typeof b.onboarding === "object") {
+    next.onboarding = onboardingSettings({ ...settings().onboarding, ...(b.onboarding as Record<string, unknown>) });
+  }
   setSetting(db, "app", next);
   if (typeof b.snapEnabled === "boolean") snap.applySetting(next.snapEnabled === true);
   broadcast("settings", next);
   return json(next);
+});
+
+/* ---- Yetenekler / Onboarding / Onay yanıtı / Speculation (tasarım entegrasyonu) ---- */
+
+/** Üç izin + yerel brain/kulak durumu (Permissions sekmesi ve onboarding bunu okur). */
+async function capabilities() {
+  const ear = earStatus();
+  const sel = await selectedStatus(800);
+  const geo = await readScreenGeometry();
+  const mic = snap.status().mic;
+  const a11yOk = !!process.env.AT_SPI_BUS_ADDRESS || !!which("at-spi2-registryd");
+  return {
+    brain: { ok: sel.up && sel.models.length > 0, label: "Yerel Brain", address: "127.0.0.1:8080", provider: sel.label, error: sel.error },
+    ear: { ok: ear.ok, model: ear.model ?? null, reason: ear.reason },
+    screen: { ok: geo.ok, source: geo.source },
+    microphone: { ok: mic.available, reason: mic.reason },
+    accessibility: { ok: a11yOk, reason: a11yOk ? undefined : "AT-SPI bulunamadı (erişilebilirlik ağacı okunamıyor)" },
+    sttAvailable: ear.ok || voiceStatus().ok,
+  };
+}
+
+on("GET", "/capabilities", async () => json(await capabilities()));
+on("GET", "/onboarding", async () => {
+  const cap = await capabilities();
+  const saved = settings().onboarding;
+  const flow = detectOnboardingFlow({ brainOk: cap.brain.ok, earReady: cap.ear.ok });
+  const status = sanitizeCredentialFreeStatus(cap.brain.ok ? "Yerel Brain — 127.0.0.1:8080 bağlı" : `Yerel Brain: ${cap.brain.error ?? "bağlantı yok"}`);
+  return json({
+    flow,
+    oneClickApprove: flow === "A",
+    steps: ONBOARDING_STEPS,
+    step: saved.step,
+    stepOnOpen: onboardingStepOnSettingsOpen(),
+    permissions: PERMISSION_ITEMS,
+    decisions: PERMISSION_DECISIONS,
+    status,
+    completed: saved.completed && canCompleteOnboarding(cap.sttAvailable),
+    canComplete: canCompleteOnboarding(cap.sttAvailable),
+    capabilities: cap,
+  });
+});
+on("POST", "/onboarding", async (req) => {
+  const b = await body(req);
+  const nextOnb = onboardingSettings({
+    ...settings().onboarding,
+    ...(typeof b.step === "string" ? { step: b.step } : {}),
+    ...(b.completed !== undefined ? { completed: b.completed === true } : {}),
+  });
+  if (nextOnb.completed) {
+    const cap = await capabilities();
+    if (!canCompleteOnboarding(cap.sttAvailable)) return bad("Kurulum tamamlanamaz: STT hazır değil (Earlybird kulak / whisper.cpp)", 409);
+  }
+  const next = { ...settings(), onboarding: nextOnb };
+  setSetting(db, "app", next);
+  broadcast("settings", next);
+  return json(next.onboarding);
+});
+
+on("POST", "/confirm/reply", async (req) => {
+  const b = await body(req);
+  return json({ intent: classifyConfirmationReply(String(b.text ?? "")) });
+});
+on("GET", "/speculation/status", () => json({ timing: SPEC_TIMING, prewarm: speculativePrewarmEnabled(), note: "Speculation yalnızca hazırlık yapar; tıklamaz, yazmaz, açmaz" }));
+on("POST", "/speculation/predict", async (req) => {
+  const b = await body(req);
+  const intent = predictSpeculativeIntent(String(b.text ?? ""));
+  return json({ intent, prepare: preparePlan(intent) });
+});
+
+/* ---- Hafıza (MemoryStore): görevler + notlar + geçmiş ---- */
+on("GET", "/memory/tasks", () => json({ tasks: memory.listTasks(), states: TASK_STATES }));
+on("POST", "/memory/tasks", async (req) => {
+  const b = await body(req);
+  const title = typeof b.title === "string" ? b.title.trim() : "";
+  if (!title) return bad("title gerekli");
+  return json({ task: memory.createTask(title) });
+});
+on("PATCH", "/memory/tasks/:id", async (req, _u, [id]) => {
+  const b = await body(req);
+  const state = typeof b.state === "string" ? (b.state as TaskState) : undefined;
+  if (state && !TASK_STATES.includes(state)) return bad("state: active | paused | interrupted | completed");
+  const t = memory.updateTask(Number(id), {
+    title: typeof b.title === "string" ? b.title : undefined,
+    state,
+    lastSummary: typeof b.lastSummary === "string" ? b.lastSummary : undefined,
+  });
+  return t ? json({ task: t }) : bad("Görev yok", 404);
+});
+on("GET", "/memory/notes", (_r, url) => {
+  const scope = url.searchParams.get("scope") as NoteScope | null;
+  const task = url.searchParams.get("task");
+  if (scope && !NOTE_SCOPES.includes(scope)) return bad("scope: preference | global | task");
+  return json({ notes: memory.notes({ scope: scope ?? undefined, taskId: task ? Number(task) : undefined }) });
+});
+on("POST", "/memory/notes", async (req) => {
+  const b = await body(req);
+  if (!NOTE_SCOPES.includes(b.scope)) return bad("scope: preference | global | task");
+  const r = memory.setNote(b.scope, String(b.keyPath ?? ""), String(b.content ?? ""), Number(b.taskId ?? 0));
+  if (!r.ok) return bad(r.error === "secretRejected" ? "Gizli bilgi içeren içerik reddedildi (secretRejected)" : "Kapsam/anahtar geçersiz", r.error === "secretRejected" ? 422 : 400);
+  return json(r);
+});
+on("PATCH", "/memory/notes/:id", async (req, _u, [id]) => {
+  const b = await body(req);
+  const r = memory.updateNote(Number(id), String(b.content ?? ""));
+  if (!r.ok) return bad(r.error === "secretRejected" ? "Gizli bilgi içeren içerik reddedildi (secretRejected)" : "Not yok", r.error === "secretRejected" ? 422 : 404);
+  return json(r);
+});
+on("DELETE", "/memory/notes/:id", (_r, _u, [id]) => (memory.forgetNote(Number(id)) ? json({ ok: true }) : bad("Not yok", 404)));
+on("POST", "/memory/notes/clear", async (req) => {
+  const b = await body(req);
+  if (!NOTE_SCOPES.includes(b.scope)) return bad("scope: preference | global | task");
+  return json({ cleared: memory.clearScope(b.scope, Number(b.taskId ?? 0)) });
+});
+on("GET", "/memory/search", (_r, url) => json({ notes: memory.searchNotes(String(url.searchParams.get("q") ?? "")) }));
+on("GET", "/memory/history", (_r, url) => {
+  const task = url.searchParams.get("task");
+  return json({ entries: memory.history(task ? Number(task) : undefined) });
+});
+on("POST", "/memory/history", async (req) => {
+  const b = await body(req);
+  const r = memory.addHistory({ taskId: Number(b.taskId ?? 0), role: String(b.role ?? "user"), text: String(b.text ?? "") });
+  if (!r.ok) return bad(r.error === "secretRejected" ? "Gizli bilgi reddedildi (secretRejected)" : "Ekran görüntüsü verisi geçmişe yazılmaz", 422);
+  return json(r);
+});
+on("DELETE", "/memory/history/:id", (_r, _u, [id]) => (memory.forgetHistory(Number(id)) ? json({ ok: true }) : bad("Kayıt yok", 404)));
+on("POST", "/memory/history/clear", async (req) => {
+  const b = await body(req);
+  return json({ cleared: memory.clearHistory(b.taskId === undefined ? undefined : Number(b.taskId)) });
 });
 
 /* ---- parmak şıklatma (snap) ---- */
@@ -792,6 +978,7 @@ async function shutdown() {
   // Kapanırken worktree'li oturumların diff'ini kaydet (en fazla 3 sn)
   const snaps = sessions.list().filter((s) => s.worktree).slice(0, 20).map((s) => sessions.snapshot(s.id).catch(() => {}));
   await Promise.race([Promise.all(snaps), Bun.sleep(3000)]);
+  try { memory.close(); } catch {}
   try { db.close(); } catch {}
   process.exit(0);
 }

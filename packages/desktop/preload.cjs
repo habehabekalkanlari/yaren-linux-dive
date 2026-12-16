@@ -18,4 +18,16 @@ contextBridge.exposeInMainWorld("yaren", {
   mascotBounds: () => ipcRenderer.send("yaren:mascot-bounds"),
   onMascotBounds: (cb) => ipcRenderer.on("yaren:mascot-bounds", (_e, b) => cb(b)),
   mascotDrawShow: () => ipcRenderer.send("yaren:mascot-draw-show"),
+  // Ada (Floating Island) köprüsü — dar; işler ana süreçte
+  islandComposer: (open) => ipcRenderer.send("yaren:island-composer", !!open),
+  islandOpenSettings: () => ipcRenderer.send("yaren:island-open-settings"),
+  islandDragStart: (localY) => ipcRenderer.send("yaren:island-drag-start", Number(localY)),
+  islandDragMove: (x, y, dx, dy) =>
+    ipcRenderer.send("yaren:island-drag-move", { x: Number(x), y: Number(y), dx: Number(dx), dy: Number(dy) }),
+  islandDragEnd: () => ipcRenderer.send("yaren:island-drag-end"),
+  islandDragCancel: () => ipcRenderer.send("yaren:island-drag-cancel"),
+  islandPreset: (preset) => ipcRenderer.send("yaren:island-preset", String(preset)),
+  islandBounds: () => ipcRenderer.send("yaren:island-bounds"),
+  onIslandBounds: (cb) => ipcRenderer.on("yaren:island-bounds", (_e, b) => cb(b)),
+  onIslandMode: (cb) => ipcRenderer.on("yaren:island-mode", (_e, m) => cb(m)),
 });

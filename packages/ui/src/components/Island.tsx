@@ -1,0 +1,243 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { api, subscribe } from "../api";
+import { actions } from "../actions";
+import {
+  COMPOSER_HELP,
+  COMPOSER_LABEL,
+  COMPOSER_MAX_HEIGHT,
+  COMPOSER_MIN_HEIGHT,
+  COMPOSER_WIDTH,
+  composerHeightForText,
+  composerKeyAction,
+} from "../composerLogic";
+import {
+  DEFAULT_PRESENCE_PALETTE,
+  ISLAND_SURFACE,
+  PRESENCE_PALETTES,
+  dockZoom,
+  earEventToPresence,
+  glideMarkGeometry,
+  glideMarkPaths,
+  mascotStateToPresence,
+  type PresenceMode,
+  type PresencePalette,
+} from "../presenceLogic";
+import { SettingsPanel } from "./SettingsPanel";
+
+type ExpandMode = "composer" | "settings" | null;
+
+/**
+ * Ada (Floating Island) — Cloudglide Presence + OverlayWindows + ComposerField birebir (Yaren karşılığı).
+ * Panel 568x216 (çökmüş) / 568x368 (genişlemiş); görünür hap 240x40 (üstte 90 / altta 86 şeffaf pay).
+ * Konum KWin kuralıyla verilir (kwin-rules.mjs / [yaren-island]); sürükleme + merkez snap 18 / dikey snap 14
+ * ana süreçte (island.mjs) uygulanır. Odak yalnızca composer/settings açıkken alınır.
+ */
+export function Island() {
+  const [expanded, setExpanded] = useState(false);
+  const [mode, setMode] = useState<ExpandMode>(null);
+  const [presence, setPresence] = useState<PresenceMode>("idle");
+  const [palette, setPalette] = useState<PresencePalette>(DEFAULT_PRESENCE_PALETTE);
+  const [reduceMotion, setReduceMotion] = useState(false);
+  const [text, setText] = useState("");
+  const [phase, setPhase] = useState(0);
+  const [tick, setTick] = useState(0);
+  const areaRef = useRef<HTMLTextAreaElement>(null);
+  const dragRef = useRef<{ sx: number; sy: number; wx: number; wy: number } | null>(null);
+
+  useEffect(() => {
+    document.body.classList.add("island");
+    document.documentElement.style.setProperty("--island-zoom", String(dockZoom(window.innerWidth || 568)));
+    api<{ island?: { palette?: PresencePalette; reduceMotion?: boolean } }>("/settings")
+      .then((s) => {
+        if (s.island?.palette && PRESENCE_PALETTES[s.island.palette]) setPalette(s.island.palette);
+        setReduceMotion(s.island?.reduceMotion === true);
+      })
+      .catch(() => {});
+    const un = subscribe((ev, d) => {
+      if (ev === "mascot:state") setPresence(mascotStateToPresence(d?.state));
+      else if (ev === "mascot:ear") setPresence(earEventToPresence(String(d?.ev ?? "")));
+      else if (ev === "settings" && d?.island) {
+        if (d.island.palette) setPalette(d.island.palette);
+        setReduceMotion(d.island.reduceMotion === true);
+      }
+    }, () => {});
+    api<{ state?: string }>("/mascot/status")
+      .then((s) => setPresence(mascotStateToPresence(s.state)))
+      .catch(() => {});
+    window.yaren?.onIslandMode((m) => {
+      setExpanded(!!m?.expanded);
+      if (!m?.expanded) setMode(null);
+    });
+    window.yaren?.onIslandBounds(() => {});
+    const t = setInterval(() => setTick((x) => x + 1), reduceMotion ? 1000 : 90);
+    actions.boot();
+    return () => {
+      un();
+      clearInterval(t);
+      document.body.classList.remove("island");
+    };
+  }, [reduceMotion]);
+
+  useEffect(() => {
+    if (reduceMotion) return;
+    const raf = requestAnimationFrame(() => setPhase((p) => p + 0.12));
+    return () => cancelAnimationFrame(raf);
+  }, [tick, reduceMotion]);
+
+  const close = useCallback(() => {
+    setMode(null);
+    setText("");
+    window.yaren?.islandComposer(false);
+  }, []);
+
+  const openComposer = useCallback(() => {
+    setMode("composer");
+    window.yaren?.islandComposer(true);
+    setTimeout(() => areaRef.current?.focus(), 60);
+  }, []);
+
+  const openSettings = useCallback(() => {
+    setMode("settings");
+    window.yaren?.islandOpenSettings();
+  }, []);
+
+  function submit() {
+    const t = text.trim();
+    if (!t) return;
+    actions.send(t).catch(() => {});
+    setText("");
+    close();
+  }
+
+  function onKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
+    const act = composerKeyAction({ key: e.key, shiftKey: e.shiftKey, composing: e.nativeEvent.isComposing });
+    if (act === "dismiss") {
+      e.preventDefault();
+      close();
+    } else if (act === "submit") {
+      e.preventDefault();
+      submit();
+    } else if (act === "newline") {
+      e.preventDefault();
+      setText((v) => v + "\n");
+    }
+  }
+
+  /* ---- sürükleme (çökmüşte her yer; genişlemişte yalnız üst 62 şerit — ana süreç doğrular) ---- */
+  function dragStart(e: React.PointerEvent<HTMLElement>) {
+    if (e.button !== 0) return;
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    const localY = e.clientY - rect.top + (expanded ? 0 : 90);
+    window.yaren?.islandDragStart(localY);
+    dragRef.current = { sx: e.clientX, sy: e.clientY, wx: window.screenX || 0, wy: window.screenY || 0 };
+    try {
+      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    } catch {}
+  }
+  function dragMove(e: React.PointerEvent<HTMLElement>) {
+    const d = dragRef.current;
+    if (!d) return;
+    const dx = e.clientX - d.sx;
+    const dy = e.clientY - d.sy;
+    window.yaren?.islandDragMove(d.wx + dx, d.wy + dy, dx, dy);
+  }
+  function dragEnd() {
+    if (!dragRef.current) return;
+    dragRef.current = null;
+    window.yaren?.islandDragEnd();
+  }
+  function onDragKey(e: React.KeyboardEvent<HTMLElement>) {
+    if (e.key === "Escape" && dragRef.current) {
+      dragRef.current = null;
+      window.yaren?.islandDragCancel();
+      e.stopPropagation();
+    }
+  }
+
+  const openForMark = presence === "idle" ? 0.62 : 1;
+  const geo = glideMarkGeometry(openForMark, reduceMotion ? 0 : phase);
+  const paths = glideMarkPaths(openForMark, null);
+  const paletteSwatch = PRESENCE_PALETTES[palette]?.swatch ?? PRESENCE_PALETTES.Graphite.swatch;
+
+  return (
+    <div className="island-root" data-expanded={expanded ? "true" : "false"} onKeyDown={onDragKey} tabIndex={-1}>
+      {!expanded && (
+        <div
+          className="island-pill"
+          role="button"
+          aria-label="Yaren Ada"
+          title="Tıkla: yaz · Sağ tık: Ayarlar · Sürükle: taşı"
+          onClick={openComposer}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            openSettings();
+          }}
+          onPointerDown={dragStart}
+          onPointerMove={dragMove}
+          onPointerUp={dragEnd}
+          onPointerCancel={dragEnd}
+        >
+          <span className="island-surface" aria-hidden="true" style={{ background: ISLAND_SURFACE.fill }} />
+          <span className={`island-icon left ${presence !== "idle" ? "live" : ""}`} aria-hidden="true">
+            ●
+          </span>
+          <svg
+            className="island-mark"
+            viewBox="0 0 100 80"
+            width={64}
+            height={40}
+            aria-hidden="true"
+            style={{ transform: `scale(${geo.scale})`, transformOrigin: "50% 50%" }}
+          >
+            {paths.map((d, i) => (
+              <path key={i} d={d} stroke={paletteSwatch} strokeWidth={1.9} strokeLinecap="round" fill="none" opacity={presence === "idle" ? 0.72 : 1} />
+            ))}
+          </svg>
+          <span className={`island-icon right ${presence !== "idle" ? "live" : ""}`} aria-hidden="true">
+            ■
+          </span>
+        </div>
+      )}
+
+      {expanded && mode !== "settings" && (
+        <div className="island-panel" onPointerDown={dragStart} onPointerMove={dragMove} onPointerUp={dragEnd} onPointerCancel={dragEnd}>
+          <div className="island-drag-strip" aria-hidden="true" />
+          <div className="island-composer" style={{ width: COMPOSER_WIDTH }}>
+            <textarea
+              ref={areaRef}
+              className="island-composer-field"
+              aria-label={COMPOSER_LABEL}
+              title={COMPOSER_HELP}
+              placeholder="Message Yaren"
+              value={text}
+              autoFocus
+              spellCheck={false}
+              autoCorrect="off"
+              autoCapitalize="off"
+              onKeyDown={onKeyDown}
+              onChange={(e) => setText(e.target.value)}
+              rows={1}
+              style={{
+                height: Math.max(COMPOSER_MIN_HEIGHT, Math.min(COMPOSER_MAX_HEIGHT, composerHeightForText(text))),
+                fontSize: 17,
+                lineHeight: "17px",
+                color: "white",
+                caretColor: "white",
+                paddingLeft: 4,
+              }}
+            />
+          </div>
+        </div>
+      )}
+
+      {expanded && mode === "settings" && (
+        <div className="island-panel settings" onPointerDown={dragStart} onPointerMove={dragMove} onPointerUp={dragEnd} onPointerCancel={dragEnd}>
+          <div className="island-drag-strip" aria-hidden="true" />
+          <div className="island-settings">
+            <SettingsPanel initialTab="general" onClose={close} />
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

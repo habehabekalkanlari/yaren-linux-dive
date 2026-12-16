@@ -5,6 +5,7 @@ import { captureScreen, readScreenGeometry, type Capture, type ScreenGeometry } 
 import { formatContextForPrompt, sniffContext, type ContextPayload } from "./context-sniffer";
 import { hasExplicitCoords, needsScreenFor } from "./intent";
 import { parseReasoningMode, REASONING_DIRECTIVE, ThinkSplitter, type ReasoningMode } from "./reasoning";
+import { isExplicitRoutineSendAuthorized } from "./safety";
 import { estimateTokens, NoModelError, resolveModel, streamChat, type ChatMsg } from "./models";
 import type { Security } from "./security";
 import type { Db } from "./db";
@@ -197,6 +198,8 @@ async function converse(o: {
   const sniff = await sniffContext();
   const windowText = sniff.pid > 0 ? `${sniff.windowTitle}${sniff.appClass ? ` [${sniff.appClass}]` : ""}` : sniff.windowTitle;
   const geometry = await readScreenGeometry();
+  // Rutin gönderi yetkisi: 7 koşulun hepsi sağlanırsa gönder tıklaması consequential sayılmaz (SafetyPolicy).
+  const routineSendAuthorized = isExplicitRoutineSendAuthorized({ instruction: parsed.text, targetApp: sniff.appClass, windowTitle: sniff.windowTitle });
   let cap: Capture | null = null;
   // "Kapat'a bas" gibi ekranda öğe bulmayı gerektiren isteklerde koordinat sorulmaz: önce ekranı al (otomatik).
   // Kullanıcı koordinat verdiyse (ör. "100,200'e tıkla") ekran görüntüsü gerekmez.
@@ -360,7 +363,17 @@ async function converse(o: {
         }
         step(`Hedef bulundu: ${a.target}${where}`, "target");
       }
-      const r = await runAction(a, { sec, session: s.id, model: modelName, cwd: s.worktree, signal, step, proposals: deps.proposals });
+      const r = await runAction(a, {
+        sec,
+        session: s.id,
+        model: modelName,
+        cwd: s.worktree,
+        signal,
+        step,
+        proposals: deps.proposals,
+        instruction: parsed.text,
+        routineSendAuthorized,
+      });
       if (r.status === "proposed") {
         // Öneri kullanıcı kararını bekler; döngü burada durur, model kendi kendine "yazıldı" sanmaz.
       } else if (r.status === "executed") {

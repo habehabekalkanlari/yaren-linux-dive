@@ -10,6 +10,7 @@ import {
   type DrawSpec,
   type MascotState,
 } from "../../ui/src/mascotLogic";
+import { inkDurationMs } from "../../ui/src/spatialInk";
 import { run, which } from "./desktop";
 
 /**
@@ -84,23 +85,24 @@ export function mascotSay(text: string): { ok: true; text: string } | { ok: fals
 
 let drawSeq = 0;
 const DRAW_TTL_MS = 1000;
-const recentDraws: { id: string; at: number; spec: DrawSpec }[] = [];
+const recentDraws: { id: string; at: number; spec: DrawSpec; durationMs: number }[] = [];
 
 /** Son 1 saniyedeki çizimler (çizim katmanı açılırken kaçırmasın diye). */
 export function activeDraws(): Array<Record<string, unknown>> {
   const now = Date.now();
   while (recentDraws.length && now - recentDraws[0].at > DRAW_TTL_MS) recentDraws.shift();
-  return recentDraws.map((d) => ({ id: d.id, at: d.at, ...d.spec }));
+  return recentDraws.map((d) => ({ id: d.id, at: d.at, durationMs: d.durationMs, ...d.spec }));
 }
 
-/** Doğrulanmış çizimi yayınla (çizim katmanı 1 sn sonra siler). */
+/** Doğrulanmış çizimi yayınla (SpatialInk süre formülü; çizim katmanı süre sonunda siler). */
 export function mascotDraw(spec: DrawSpec): { id: string; spec: DrawSpec } {
   drawSeq += 1;
   const id = `${Date.now().toString(36)}-${drawSeq}`;
+  const durationMs = inkDurationMs(spec as { kind: string; r?: number; w?: number; h?: number; from?: { x: number; y: number }; to?: { x: number; y: number } });
   console.log(`[mascot] çizim: ${drawLabel(spec)}`);
-  recentDraws.push({ id, at: Date.now(), spec });
+  recentDraws.push({ id, at: Date.now(), spec, durationMs });
   if (recentDraws.length > 12) recentDraws.shift();
-  bcast("mascot:draw", { id, ...spec });
+  bcast("mascot:draw", { id, durationMs, ...spec });
   return { id, spec };
 }
 

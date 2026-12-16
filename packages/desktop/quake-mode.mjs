@@ -106,14 +106,15 @@ export class QuakeHud {
     if (opts.restore !== false) this.o.onHide?.();
   }
 
-  /** Kısayolu (yeniden) kaydet. Alt+Space KRunner'ındır → varsayılan Super+Space. */
-  register(accelText) {
+  /** Kısayolu (yeniden) kaydet. Alt+Space KRunner'ındır → varsayılan Super+Space.
+   *  `onTrigger` verilirse kısayol HUD yerine onu çağırır (tasarım: ada composer'ı açar). */
+  register(accelText, onTrigger) {
     const accel = toAccelerator(accelText);
     if (this.accel) globalShortcut.unregister(this.accel);
     this.accel = accel;
     let ok = false;
     try {
-      ok = globalShortcut.register(accel, () => this.toggle());
+      ok = globalShortcut.register(accel, () => (typeof onTrigger === "function" ? onTrigger() : this.toggle()));
     } catch (e) {
       ok = false;
     }

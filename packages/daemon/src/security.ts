@@ -5,6 +5,7 @@ import { audit } from "./audit";
 import { redact } from "./redact";
 import type { Db, PermissionRow } from "./db";
 import { getSetting, setSetting } from "./db";
+import { classifyActionRisk, type ActionRiskTier } from "./safety";
 
 /** Kalkan butonu döngüsü (OpenChamber izin modeli). */
 export const MODES = ["ask", "safety_net", "accept_all"] as const;
@@ -113,11 +114,17 @@ export class Security {
     return this.db.query<PermissionRow, [number]>("SELECT * FROM permissions ORDER BY created_at DESC LIMIT ?").all(limit);
   }
 
-  /** Mod + işlem türüne göre kart gerekli mi? Tehlikeli komut her modda sorulur. */
+  /** Mod + işlem türüne göre kart gerekli mi? Tehlikeli komut her modda sorulur (SafetyPolicy: forbidden/consequential). */
   needsCard(action: ActionKind, detail: string): boolean {
     const m = this.mode;
     if (action === "mouse_move") return false; // zararsız konumlandırma; yine de canlı mod şartı var
     if (DANGER.test(detail)) return true;
+    const risk = classifyActionRisk({
+      action,
+      command: action === "exec" ? detail : undefined,
+      text: action === "type" ? detail : undefined,
+    });
+    if (risk === "forbidden" || risk === "consequential") return true; // accept_all dahil her modda onay
     if (m === "accept_all") return false;
     if (m === "safety_net" && action === "exec") return !SAFE_EXEC.test(detail.trim()) || /[;&|`$><]/.test(detail);
     return true;
@@ -133,12 +140,14 @@ export class Security {
     detail: string;
     session?: string | null;
     signal?: AbortSignal;
+    risk?: ActionRiskTier;
   }): Promise<Decision> {
     const detail = redact(opts.detail);
     const id = crypto.randomUUID();
     const now = Date.now();
     const mode = this.mode;
-    if (!this.needsCard(opts.action, opts.detail)) {
+    const forced = opts.risk === "forbidden" || opts.risk === "consequential";
+    if (!forced && !this.needsCard(opts.action, opts.detail)) {
       this.db.run(
         "INSERT INTO permissions(id, session_id, action, summary, detail, decision, mode, created_at, decided_at) VALUES(?,?,?,?,?,?,?,?,?)",
         [id, opts.session ?? null, opts.action, opts.summary, detail, "auto", mode, now, now],

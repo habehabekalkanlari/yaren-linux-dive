@@ -17,6 +17,7 @@ import { callTool } from "./mcp";
 import { mascotActionDraw } from "./mascot";
 import type { Proposals } from "./proposals";
 import { sandboxExec } from "./sandbox";
+import { classifyActionRisk } from "./safety";
 import { commandTouchesDenied, decisionText, isAllowed, type ActionKind, type Security } from "./security";
 
 export type Action =
@@ -52,6 +53,8 @@ export type ActionCtx = {
   proposals?: Proposals; // file_write → öneri (Kabul/Reddet)
   runId?: string | null; // çoklu çalıştırma: öneriler "held", seçilmezse asla yazılmaz
   allowExec?: boolean; // çoklu çalıştırmada false: yan etki yok
+  instruction?: string; // kullanıcı talimatı (rutin gönderi yetkisi + risk kademesi için)
+  routineSendAuthorized?: boolean; // isExplicitRoutineSendAuthorized (7 koşulun hepsi)
 };
 
 export function validateAction(raw: any): Action | null {
@@ -186,8 +189,16 @@ export async function runAction(a: Action, ctx: ActionCtx): Promise<ActionResult
     return { status: "dry_run", message: "Dry-run: fare/klavye oynatılmadı, sadece plan gösterildi.", plan };
   }
 
-  // 3) İzin kartı
-  const decision = await ctx.sec.request({ action: d.kind, summary: d.summary, detail: d.detail, session: ctx.session, signal: ctx.signal });
+  // 3) İzin kartı — SafetyPolicy risk kademesi: forbidden / consequential her modda onay ister
+  const risk = classifyActionRisk({
+    action: d.kind,
+    command: a.action === "exec" ? a.command : undefined,
+    text: a.action === "type" ? a.text : undefined,
+    target: "target" in a ? a.target : undefined,
+    instruction: ctx.instruction,
+    routineSendAuthorized: ctx.routineSendAuthorized,
+  });
+  const decision = await ctx.sec.request({ action: d.kind, summary: d.summary, detail: d.detail, session: ctx.session, signal: ctx.signal, risk });
   if (!isAllowed(decision)) {
     log(decisionText(decision), decision);
     ctx.step?.(`${d.summary}: ${decisionText(decision)}`, "deny");

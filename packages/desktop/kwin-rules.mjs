@@ -16,8 +16,10 @@ import { dirname, join } from "node:path";
 
 export const MASCOT_RULE_ID = "yaren-mascot";
 export const DRAW_RULE_ID = "yaren-draw";
+export const ISLAND_RULE_ID = "yaren-island";
 export const MASCOT_TITLE = "Yaren Maskot";
 export const DRAW_TITLE = "Yaren Çizim";
+export const ISLAND_TITLE = "Yaren Ada";
 export const KWIN_POSITION_FORCE = "2"; // Rules::Force
 export const KWIN_TITLE_SUBSTRING = "2"; // Rules::SubstringMatch
 
@@ -77,6 +79,11 @@ export function mascotRuleKeys(pos) {
 /** Çizim katmanı penceresi için kural anahtarları (ekranın sol-üstü). */
 export function drawRuleKeys(pos) {
   return ruleKeys(DRAW_TITLE, pos, "Yaren Çizim katmanı");
+}
+
+/** Ada penceresi için kural anahtarları (KWin konum kuralı — FAZ 3 mekanizması). */
+export function islandRuleKeys(pos) {
+  return ruleKeys(ISLAND_TITLE, pos, "Yaren Ada konumu");
 }
 
 function ruleKeys(title, pos, description) {

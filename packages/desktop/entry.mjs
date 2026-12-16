@@ -9,6 +9,7 @@ import { onHudHide, onHudShow } from "./hud-policy.mjs";
 import { createTray } from "./tray.mjs";
 import { installDesktopLog } from "./log.mjs";
 import { MascotController, watchDaemonEvents } from "./mascot.mjs";
+import { IslandController } from "./island.mjs";
 
 // Masaüstü logları daemon ile aynı dosyaya: ~/.local/share/yaren-linux-dive/logs/yaren.log
 installDesktopLog("desktop");
@@ -41,6 +42,7 @@ let main = null;
 let hud = null;
 let trayApi = null;
 let mascot = null;
+let island = null;
 let stopEventWatch = null;
 let hotkey = "Super+Space"; // Alt+Space KRunner ile çakışır
 let quitting = false;
@@ -136,7 +138,14 @@ app.whenReady().then(async () => {
     onShow: hideMainForHud,
     onHide: restoreMainAfterHud,
   });
-  hud.register(hotkey);
+  // Ada (Floating Island): Composer'ı Super+Space açar (Yaren'de var olan kısayol, değişmedi).
+  island = new IslandController({
+    url: `${DAEMON}/`,
+    preload,
+    initial: s.island,
+    onCreate: (w) => hardenContents(w.webContents),
+  });
+  hud.register(hotkey, () => island?.toggleComposer());
   // Maskot (FAZ 3): ayarlar açık ve gizli değilse açılışta görünür (96x96, sağ-alt köşe).
   mascot = new MascotController({
     url: `${DAEMON}/`,
@@ -144,9 +153,13 @@ app.whenReady().then(async () => {
     initial: s.mascot,
     onCreate: (w) => hardenContents(w.webContents),
   });
-  // Çizim olayı gelince şeffaf çizim katmanını göster (halka/kutu/ok 1 sn görünür).
-  stopEventWatch = watchDaemonEvents((ev) => {
+  island.show(); // ada açılışta bottomCenter'da (varsayılan preset)
+  // Çizim olayı gelince şeffaf çizim katmanını göster; izin beklenirken ada sürüklenemez.
+  stopEventWatch = watchDaemonEvents((ev, data) => {
     if (ev === "mascot:draw") mascot?.showDraw();
+    if (ev === "permission") island?.setPendingConfirmation(true);
+    if (ev === "permission_resolved") island?.setPendingConfirmation(false);
+    if (ev === "hello") island?.setPendingConfirmation(Array.isArray(data?.pending) && data.pending.length > 0);
   });
   trayApi = createTray({
     assets: join(HERE, "assets"),
@@ -172,8 +185,31 @@ ipcMain.on("yaren:show-workspace", showWorkspace);
 ipcMain.on("yaren:hide-hud", () => hud?.hide());
 ipcMain.on("yaren:set-hotkey", (_e, accel) => {
   hotkey = String(accel);
-  hud?.register(hotkey);
+  hud?.register(hotkey, () => island?.toggleComposer());
   trayApi?.refresh();
+});
+
+/* ---- Ada (Floating Island): renderer → ana süreç dar köprüsü ---- */
+ipcMain.on("yaren:island-composer", (_e, open) => {
+  if (open) {
+    island?.show();
+    island?.setExpanded(true);
+  } else island?.setExpanded(false);
+});
+ipcMain.on("yaren:island-open-settings", () => {
+  island?.show();
+  island?.setExpanded(true);
+});
+ipcMain.on("yaren:island-drag-start", (_e, localY) => island?.startDrag(Number(localY)));
+ipcMain.on("yaren:island-drag-move", (_e, p) => island?.dragTo(Number(p?.x), Number(p?.y), Number(p?.dx), Number(p?.dy)));
+ipcMain.on("yaren:island-drag-end", () => island?.endDrag());
+ipcMain.on("yaren:island-drag-cancel", () => island?.cancelDrag());
+ipcMain.on("yaren:island-preset", (_e, preset) => island?.applyPreset(String(preset)));
+ipcMain.on("yaren:island-bounds", (e) => {
+  try {
+    island?.flushRule();
+    e.sender.send("yaren:island-bounds", island?.bounds() ?? null);
+  } catch {}
 });
 
 /* ---- Maskot (FAZ 3): renderer → ana süreç dar köprüsü ---- */
@@ -212,6 +248,7 @@ app.on("before-quit", () => {
   quitting = true;
   stopEventWatch?.();
   mascot?.destroy();
+  island?.destroy();
   hud?.destroy();
   daemonChild?.kill("SIGTERM"); // sadece kendi başlattığımız daemon
 });

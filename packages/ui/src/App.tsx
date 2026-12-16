@@ -3,6 +3,7 @@ import { actions } from "./actions";
 import { Chat } from "./components/Chat";
 import { Drawer } from "./components/Drawer";
 import { Hud } from "./components/Hud";
+import { Island } from "./components/Island";
 import { Mascot } from "./components/Mascot";
 import { MascotDraw } from "./components/MascotDraw";
 import { Sidebar } from "./components/Sidebar";
@@ -20,6 +21,7 @@ export function App() {
   const mode = new URLSearchParams(location.search).get("mode");
   if (mode === "mascot") return <Mascot />;
   if (mode === "draw") return <MascotDraw />;
+  if (mode === "island") return <Island />;
   return <Workspace hudWindow={mode === "hud"} />;
 }
 

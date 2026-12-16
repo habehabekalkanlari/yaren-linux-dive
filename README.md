@@ -190,4 +190,33 @@ Portal bind'ı reddederse yedek: *Sistem Ayarları → Klavye → Kısayollar �
 - Portal ekran görüntüsü KDE'de ~4–5 sn sürer (spectacle de benzer); bu hız KDE tarafındadır.
 - Fare koordinatları KDE ölçeğine göre çevrilir (2880×1620 @1.25 → 2304×1296 mantıksal).
 - Context sayacı sağlayıcı usage dönmezse tahminidir (`~` işaretli).
+
+## Ada (Floating Island) — Cloudglide tasarımı birebir
+
+Yüzen ada, composer ve ayarlar tek pencerede morph eder (`?mode=island`); kompozisyon KWin konum kuralıyla yerleşir.
+
+- **Ölçüler (birebir):** panel 568 genişlik; çökmüş 216 / genişlemiş 368; görünür hap 240×40 (üstte 90 / altta 86 şeffaf pay);
+  edgePadding 10, bottomMargin 22, topMargin 10; merkez snap 18, dikey snap 14; sürükleme eşiği 5.0; genişlemişte
+  yalnız üst 62 şerit sürükler; onay beklerken sürükleme yok; Esc başlangıç konumuna döner; üst kenar eşiği 96.
+- **Konum:** varsayılan `bottomCenter`; KWin kuralı `[yaren-island]` (title "Yaren Ada", `positionrule=2` Force).
+  `Super+Space` ada composer'ını açar; sağ tık → Ayarlar; sürükle-bırak + manyetik merkez snap.
+- **Presence (7 çizgi):** koordinatlar `(5,29,42)…(81,61,16)`, tilt 22°, sessiz uzunluklar `[5,7.5,11,14,11,7.5,5]`;
+  Idle / Listen / Voice durumları; Dusk / Mist / Graphite paletleri (varsayılan Graphite); cam yüzey
+  `rgba(32,32,32,.72)` + kenarlık gradyanı `white .36→.12→.21` (0.75), uyanık değilken 0.68.
+- **Composer:** genişlik 504, font 17, yükseklik 30–126; `Return` gönder, `Shift+Return` yeni satır, `Esc` kapat;
+  otomatik tırnak/tire/değiştirme kapalı; ekran okuyucu etiketi "Message Yaren".
+- **Ayarlar:** 4 sekme — `Agent` (Yerel Brain 127.0.0.1:8080, Bağlantıyı Test Et, Hızlı/Planlama, Bağlantıyı Kaldır),
+  `General` (Ada konumu, Başlangıçta çalıştır, Şeffaflık, Hareketi azalt, Tray'de göster), `Permissions`
+  (Ekran Kaydı, Erişilebilirlik (AT-SPI), Mikrofon + 3 ayrı karar), `Memory` (görevler, notlar, geçmiş, FTS arama).
+- **Onboarding:** Agent (0) → Permissions (1) → Voice (2); STT hazır olmadan tamamlanamaz; durum yazısında sır gösterilmez.
+- **Hafıza:** `DATA_DIR/memory.sqlite3` (WAL + FTS5); `tasks`, `note_files`, `history_entries`, `note_search`;
+  gizli bilgi filtresi (`sk-`, `ghp_`, `AIza`, PRIVATE KEY, JWT) → `secretRejected`.
+- **Güvenlik/onay:** `safe / reversible / consequential / forbidden`; rutin gönderi yetkisi 7 koşulun hepsi;
+  onay yanıtı `approve / deny / ambiguous / newInstruction` (EN+ES+TR); tutulan girdi defteri.
+- **Ses zamanlaması/speculation:** 10 ms / 16 kHz / 120 / 300 / 420 / 560 ms / 25 sn / 950 ms / 200 ms / 60 sn;
+  speculation yalnız hazırlık yapar (tıklamaz, yazmaz, açmaz); `YAREN_SPECULATIVE_PREWARM=0` kapatır.
+  Earlybird-29M kalır; yeni STT modeli eklenmedi.
+- **Çizim (SpatialInk):** renk #F7D96E (geçersizse), süre formülleri (kutu/halka `min(0.78, 0.34+(w+h)/950)` vb.),
+  ok başı 0.15 sn, cevap kartı `min(354)`, aktivite `min(248)×min(76)`, okuma süresi `3.8 sn` / `2.4+karakter/14` (5–18 sn),
+  yerleşim cezaları ada `1e9`, diğer kutu `1000+alan`.
  (Model baglantisi: kullanici nasil isterse oyle - Ollama / LM Studio / llama-server / Ozel OpenAI-uyumlu)

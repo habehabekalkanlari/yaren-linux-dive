@@ -146,3 +146,50 @@
 - Merkez: her zaman (1152, 648)
 - 1920x1080 kullanma, o eski yanlış varsayım.
 - Her açılışta gerekirse `kscreen-doctor -o` ile Geometry satırını kontrol et.
+
+## Tasarım Entegrasyonu (Cloudglide birebir) — sayılar/ölçüler değiştirilmez
+- Kaynak: kullanıcının `Yaren-Dashboard-Cloudglide-Deepseek.md` dosyası; macOS/Swift/abonelik/API anahtarı akışı YOK.
+  Maskot (FAZ 3), KWin kuralı, Earlybird kulak, yerel brain korunur. FAZ 3 testleri (142) silinmez/bozulmaz.
+- **Ada (Floating Island)**: `packages/desktop/island-policy.mjs` + `island.mjs` + `ui/src/components/Island.tsx` (`?mode=island`).
+  Panel 568 genişlik; çökmüş 216 / genişlemiş 368; görünür hap 240x40 (üstte 90 / altta 86 şeffaf pay);
+  edgePadding 10, bottomMargin 22, topMargin 10; merkez snap 18, dikey snap 14; sürükleme eşiği 5.0;
+  genişlemişte yalnız üst 62 şerit sürükler; onay beklerken sürükleme YOK; Esc başlangıca döner;
+  üst kenar eşiği 96 (bloom yönü); odak yalnız composer/settings açıkken (`focusable`), blur'da kapanır.
+  Varsayılan preset `bottomCenter`; KWin kuralı `[yaren-island]` (title "Yaren Ada", positionrule=2 Force) —
+  FAZ 3 `kwin-rules.mjs` mekanizması; `Super+Space` ada composer'ını açar (HUD tray'de kalır).
+- **Presence / 7 çizgi**: `ui/src/presenceLogic.ts` — GLIDE_STROKES `(5,29,42)…(81,61,16)`, tilt 22°,
+  sessiz uzunluklar `[5,7.5,11,14,11,7.5,5]`, spread/close/align/scale/angle formülleri, Dusk/Mist/Graphite
+  paletleri (varsayılan Graphite), cam yüzey `rgba(32,32,32,.72)` + kenarlık `white .36→.12→.21` lineWidth .75,
+  uyanık değilken .68, yüksek kontrastta white .72/1. Durumlar Idle/Listen/Voice (maskot durumları ayrı).
+- **Composer**: `ui/src/composerLogic.ts` — genişlik 504, font 17, yükseklik `min(126, max(30, ceil(h)+8))`;
+  Return gönder, Shift+Return satır, Esc kapat; IME composing iken komut yok; otomatik tırnak/tire/değiştirme KAPALI;
+  etiket "Message Yaren".
+- **Ayarlar**: 4 sekme `Agent`, `General`, `Permissions`, `Memory` (`SettingsPanel.tsx` + `AgentTab/GeneralTab/
+  PermissionsTab/MemoryTab/OnboardingBanner`). Agent: Yerel Brain 127.0.0.1:8080 + test + Hızlı/Planlama +
+  Bağlantıyı Kaldır (aktif görev durur). General: Ada konumu, Başlangıçta çalıştır, Şeffaflık, Hareketi azalt,
+  Tray'de göster (+ mevcut kısayol/snap/zamanlama). Onboarding: Agent(0)/Permissions(1)/Voice(2), akış A/B,
+  STT hazır olmadan tamamlanamaz, sır içeren durum yazısı "Bu makinede bağlı" olur, panel Permissions'ta açılır.
+- **Hafıza**: `daemon/src/memory.ts` — DATA_DIR/memory.sqlite3, WAL + FTS5 + foreign_keys + busy_timeout 2000;
+  tasks / note_files (UNIQUE(task_id,scope_kind,key_path)) / history_entries / note_search; kapsam
+  preference/global → task_id=0, task(id) → >0; durumlar active/paused/interrupted/completed;
+  sk-/ghp_/AIza/PRIVATE KEY/JWT → `secretRejected`; geçmiş yalnız metin (data:image reddedilir).
+  API: `/memory/tasks`, `/memory/notes`, `/memory/search`, `/memory/history` (+ clear/unut).
+- **Güvenlik**: `daemon/src/safety.ts` — safe/reversible/consequential/forbidden; yasak uygulamalar
+  keepassxc/1password/gnome-keyring/seahorse/kwallet; consequential sistem ayarları/mail/mesajlar/discord/slack +
+  Ctrl+Delete/Ctrl+Q + yıkıcı komutlar; `isExplicitRoutineSendAuthorized` 7 koşulun hepsi (draft/ambiguous/
+  high-impact/send verb, EN+ES+TR); `classifyConfirmationReply` approve/deny/ambiguous/newInstruction;
+  `InputStateLedger.drainReleasePlan()`. `Security.needsCard` + `runAction` risk kademesini uygular
+  (forbidden/consequential her modda onay ister; accept_all dahil). Rutin gönderi yetkisi `agent.ts`'de hesaplanır.
+- **Speculation / ses zamanlaması**: `daemon/src/speculation.ts` — sayılar: 10 ms PCM, 16 kHz, 120/300/420/560 ms,
+  25 sn klip, 950 ms kısmi, 200 ms endpointCandidate, 60 sn uygulama dizini TTL; `SpeculativeIntentPredictor`
+  (EN+ES; soru/olumsuz/vazgeçme/kendini düzeltme önce); `preparePlan` yalnız warmAppIndex/resolveHost —
+  ASLA tıklama/yazma/açma; `SpeculationCoordinator` artan söz kimliği + eski/iptal söze kısmi reddi +
+  endpointCandidate/Revoked; `YAREN_SPECULATIVE_PREWARM=0` kapatır. Earlybird-29M kalır, yeni STT modeli yok.
+- **Çizim**: `ui/src/spatialInk.ts` — türler highlightBox/targetRing/arrow/callout/underline/freehand/platter;
+  renk #F7D96E varsayılan; süre formülleri (min(0.78, 0.34+(w+h)/950) vb.) daemon `mascotDraw` `durationMs`
+  olarak yayınlar; ok kanadı min(18,max(8,len*.27)), başlangıç 48/28; güvenli alan dx:3, kart alanı dx:12;
+  fit min 16x16, halka +7 / kutu +5; cevap kartı min(354), aktivite min(248)xmin(76); okuma süresi 3.8 sn /
+  2.4+karakter/14 (5–18 sn); yerleşim cezaları ada 1e9, diğer kutu 1000+alan, 4 ana yön + çevre + 12x12 ızgara.
+  Maskot vurgu rengi #ff7b00 ayrı kalır; çizim mürekkebi #F7D96E. Maskot altyazısı 3 sn/120 karakter aynen.
+- Testler: `presence`, `composer`, `spatial-ink`, `island`, `island-rule`, `safety`, `routine-send`, `memory`,
+  `speculation`, `onboarding`, `design-api`, `design-memory-api` (bun test). `bun run typecheck && bun test` geçmeden commit yok.

@@ -1,5 +1,6 @@
 
-<img width="1873" height="1216" alt="Screenshot_20261215_174713" src="https://github.com/user-attachments/assets/f9ef8e6e-ebda-40b3-9fce-ee806edde538" />
+<img width="1877" height="1213" alt="yaren linux dive gorunum" src="https://github.com/user-attachments/assets/72f60cdc-00f2-4f30-b47f-d3530a805c77" />
+
 
 
 # Yaren Linux Dive

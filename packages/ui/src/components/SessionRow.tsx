@@ -18,7 +18,7 @@ function StatusTag({ s }: { s?: SessionStatus }) {
 export function SessionRow({ s, active }: { s: Session; active: boolean }) {
   return (
     <div
-      className={`group flex items-center gap-2 px-2 h-8 rounded-md cursor-pointer ${active ? "bg-hover text-text" : "text-muted hover:bg-hover hover:text-text"}`}
+      className={`group flex items-center gap-2 px-2.5 h-8 rounded-xl cursor-pointer ${active ? "bg-hover text-text" : "text-muted hover:bg-hover hover:text-text"}`}
       onClick={() => actions.open(s.id)}
       title={s.goal ? `Hedef: ${s.goal}` : s.title}
     >

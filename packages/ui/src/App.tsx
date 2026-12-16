@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { actions } from "./actions";
 import { Chat } from "./components/Chat";
+import { DashboardWall } from "./components/DashboardWall";
 import { Drawer } from "./components/Drawer";
 import { Hud } from "./components/Hud";
 import { Island } from "./components/Island";
@@ -39,11 +40,12 @@ function Workspace({ hudWindow }: { hudWindow: boolean }) {
 
   if (hud) return <Hud onWorkspace={toWorkspace} />;
   return (
-    <div className="h-full flex">
+    <div className="dash-root">
+      <DashboardWall />
       <Sidebar />
-      <main className="flex-1 min-w-0 flex flex-col">
+      <main className="dash-main">
         <TopBar onHud={toHud} />
-        <div className="flex-1 min-h-0 flex">
+        <div className="dash-body">
           <Chat />
           <Drawer />
         </div>

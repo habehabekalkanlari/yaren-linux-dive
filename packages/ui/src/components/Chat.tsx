@@ -3,6 +3,7 @@ import { actions } from "../actions";
 import { useStore } from "../store";
 import type { Message } from "../types";
 import { Composer } from "./Composer";
+import { GlideMark } from "./GlideMark";
 import { Markdown } from "./Markdown";
 import { openModelSettings } from "./ModelSelect";
 import { PermissionCard } from "./PermissionCard";
@@ -38,12 +39,12 @@ function Bubble({ m }: { m: Message }) {
     return m.content === "Model yok" ? (
       <NoModel tried={m.meta?.tried ?? []} />
     ) : (
-      <div className="text-muted text-[12px] border border-line rounded-md px-3 py-2">{m.content}</div>
+      <div className="note-box text-muted text-[12px] px-3 py-2">{m.content}</div>
     );
   if (m.role === "user")
     return (
       <>
-        <div className="self-end max-w-[80%] bg-card border border-line rounded-lg px-3 py-2 whitespace-pre-wrap break-words">
+        <div className="msg-user">
           {m.meta?.origin === "voice" && <span className="label mr-2">ses</span>}
           {m.meta?.origin === "schedule" && <span className="label mr-2">zamanlanmış</span>}
           {m.content}
@@ -115,14 +116,19 @@ export function Chat() {
   }
 
   return (
-    <section className="flex-1 min-w-0 flex flex-col min-h-0">
-      <div className="flex-1 overflow-y-auto">
-        <div className="max-w-3xl mx-auto px-6 py-6 flex flex-col gap-3">
+    <section className="dash-chat">
+      <div className="chat-scroll">
+        <div className="chat-col">
           {messages.length === 0 && !streaming && (
-            <div className="text-muted mt-16 text-center flex flex-col gap-1">
-              <div className="text-text text-[15px] font-medium">Ne yapalım?</div>
-              <div>Ekrana bakmak için <span className="mono">/ekran</span>, hedef koymak için <span className="mono">/hedef</span>.</div>
-              <div className="text-[12px]">Fare/klavye varsayılan olarak dry-run — sadece plan gösterilir.</div>
+            <div className="chat-empty">
+              <span className="chat-empty-mark">
+                <GlideMark size={38} live />
+              </span>
+              <div className="greet">Ne yapalım?</div>
+              <div className="text-muted">
+                Ekrana bakmak için <span className="mono">/ekran</span>, hedef koymak için <span className="mono">/hedef</span>.
+              </div>
+              <div className="text-muted text-[12px]">Fare/klavye varsayılan olarak dry-run — sadece plan gösterilir.</div>
             </div>
           )}
           {messages.map((m, i) => (
@@ -143,7 +149,7 @@ export function Chat() {
           {streaming && !draft && !hasReasoning && <div className="text-muted text-[12px] animate-pulse">Düşünüyor…</div>}
           {noModel && !lastIsNoModel && modelsLoaded && messages.length === 0 && <NoModel tried={noModel.tried} />}
           {noModel && !lastIsNoModel && messages.length > 0 && !streaming && <NoModel tried={noModel.tried} />}
-          {error && <div className="text-[12px] text-text border border-line rounded-md px-3 py-2">Hata: {error}</div>}
+          {error && <div className="note-box text-[12px] text-text px-3 py-2">Hata: {error}</div>}
           {cards.map((c) => (
             <PermissionCard key={c.id} card={c} />
           ))}

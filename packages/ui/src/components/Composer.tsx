@@ -3,6 +3,7 @@ import { actions } from "../actions";
 import { api } from "../api";
 import { useStore } from "../store";
 import { IconPlus, IconScreen, IconSend, IconSplit, IconStop } from "./Icons";
+import { GlideMark } from "./GlideMark";
 import { VoiceButton } from "./VoiceButton";
 import { MultiRunDialog } from "./MultiRun";
 import { ModelSelect } from "./ModelSelect";
@@ -80,13 +81,13 @@ export function Composer() {
   }
 
   return (
-    <div className="px-4 pb-4 pt-2">
+    <div className="composer-wrap">
       {multi && <MultiRunDialog initialText={text} onClose={() => setMulti(false)} onStarted={() => (setText(""), setMulti(false))} />}
-      <div className="card relative">
+      <div className="composer-dock relative">
         <SuggestList items={suggestions} sel={sel} onPick={applySuggest} />
         {capture && (
-          <div className="px-3 pt-2">
-            <span className="inline-flex items-center gap-1.5 text-[12px] text-muted border border-line rounded px-2 h-6">
+          <div className="px-1 pt-1">
+            <span className="inline-flex items-center gap-1.5 text-[12px] text-muted border border-line rounded-full px-2.5 h-6">
               <IconScreen size={13} /> Ekran görüntüsü eklenecek
               <button className="hover:text-text" onClick={() => setCapture(false)} aria-label="Kaldır">
                 ×
@@ -94,17 +95,24 @@ export function Composer() {
             </span>
           </div>
         )}
-        <textarea
-          ref={ref}
-          rows={1}
-          value={text}
-          onChange={(e) => (setText(e.target.value), setCursor(e.target.selectionStart), setSel(0))}
-          onSelect={(e) => setCursor((e.target as HTMLTextAreaElement).selectionStart)}
-          onKeyDown={onKeyDown}
-          placeholder="Yaren'e yaz…  /komut  $beceri  #not  @dosya   (Enter gönderir, Shift+Enter satır atlar)"
-          className="w-full bg-transparent resize-none outline-none px-3 pt-3 pb-1 text-[13px] placeholder:text-muted"
-        />
-        <div className="flex items-center gap-1 px-2 pb-2">
+        <div className="composer-head">
+          <span className="composer-mark" aria-hidden="true">
+            <GlideMark size={24} live={streaming || text.length > 0} />
+          </span>
+          <textarea
+            ref={ref}
+            rows={1}
+            value={text}
+            aria-label="Message Yaren"
+            title="Return sends. Shift Return inserts a new line. Escape closes the editor."
+            onChange={(e) => (setText(e.target.value), setCursor(e.target.selectionStart), setSel(0))}
+            onSelect={(e) => setCursor((e.target as HTMLTextAreaElement).selectionStart)}
+            onKeyDown={onKeyDown}
+            placeholder="Message Yaren…  /komut  $beceri  #not  @dosya"
+            className="composer-input"
+          />
+        </div>
+        <div className="composer-tools">
           <div className="relative">
             <button className="btn-ghost h-8" title="Ekle" onClick={() => setPlusOpen((o) => !o)}>
               <IconPlus size={15} />
@@ -124,7 +132,7 @@ export function Composer() {
           </button>
           <div className="flex-1" />
           <select
-            className="bg-transparent text-muted hover:text-text text-[12px] h-8 px-1 rounded-md hover:bg-hover outline-none mono"
+            className="bg-transparent text-muted hover:text-text text-[12px] h-8 px-1.5 rounded-full hover:bg-hover outline-none mono"
             value={reasoningMode}
             onChange={(e) => actions.setReasoningMode(parseReasoningMode(e.target.value))}
             title={`Akıl yürütme modu — ${REASONING_HINT[reasoningMode]}`}

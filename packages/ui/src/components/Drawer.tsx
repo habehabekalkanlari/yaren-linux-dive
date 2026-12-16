@@ -20,13 +20,15 @@ export function Drawer() {
   const drawer = useStore((s) => s.drawer);
   if (!drawer) return null;
   return (
-    <aside className="w-[460px] shrink-0 border-l border-line flex flex-col min-h-0 bg-bg">
-      <div className="h-11 flex items-center border-b border-line px-1" role="tablist">
-        {TABS.map((t) => (
-          <button key={t.id} role="tab" aria-selected={drawer === t.id} className={`tab ${drawer === t.id ? "tab-active" : ""}`} onClick={() => actions.setDrawer(t.id)}>
-            {t.label}
-          </button>
-        ))}
+    <aside className="dash-drawer">
+      <div className="dash-drawer-head h-12 flex items-center px-2.5" role="tablist">
+        <div className="seg">
+          {TABS.map((t) => (
+            <button key={t.id} role="tab" aria-selected={drawer === t.id} className="seg-btn" onClick={() => actions.setDrawer(t.id)}>
+              {t.label}
+            </button>
+          ))}
+        </div>
         <div className="flex-1" />
         <button className="btn-ghost" title="Kapat" onClick={() => actions.setDrawer(null)}>
           <IconX size={14} />

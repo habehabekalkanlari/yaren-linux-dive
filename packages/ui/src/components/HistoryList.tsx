@@ -40,7 +40,7 @@ export function HistoryList() {
           {items.map((s) => (
             <div
               key={s.id}
-              className={`group flex items-center gap-2 px-2 h-8 rounded-md cursor-pointer ${s.id === activeId ? "bg-hover text-text" : "text-muted hover:bg-hover hover:text-text"}`}
+              className={`group flex items-center gap-2 px-2.5 h-8 rounded-xl cursor-pointer ${s.id === activeId ? "bg-hover text-text" : "text-muted hover:bg-hover hover:text-text"}`}
               onClick={() => actions.restore(s.id)}
               title={`${s.goal ? `Hedef: ${s.goal}\n` : ""}Geri yükle: oturum + mesajlar + hedef + diff`}
             >

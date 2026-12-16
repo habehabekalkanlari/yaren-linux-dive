@@ -3,6 +3,7 @@ import { actions } from "../actions";
 import { useStore } from "../store";
 import type { Session } from "../types";
 import { IconBranch, IconFolder, IconPlus } from "./Icons";
+import { GlideMark } from "./GlideMark";
 import { SessionRow } from "./SessionRow";
 import { HistoryList } from "./HistoryList";
 
@@ -67,9 +68,12 @@ export function Sidebar() {
   }, [sessions]);
 
   return (
-    <aside className="w-64 shrink-0 border-r border-line flex flex-col min-h-0 bg-bg">
-      <div className="h-11 flex items-center justify-between px-3 border-b border-line">
-        <span className="font-semibold tracking-tight">Yaren</span>
+    <aside className="dash-side w-64 shrink-0 flex flex-col min-h-0">
+      <div className="dash-side-head h-12 flex items-center justify-between px-3.5">
+        <span className="wordmark">
+          <GlideMark size={17} />
+          Yaren
+        </span>
         <div className="flex gap-1">
           <button className="btn-ghost" title="Yeni worktree görevi" onClick={() => setCreating(true)}>
             <IconBranch size={14} />
@@ -80,17 +84,19 @@ export function Sidebar() {
         </div>
       </div>
 
-      <nav className="flex px-1 border-b border-line" role="tablist">
-        {TABS.map((t) => (
-          <button key={t.id} role="tab" aria-selected={tab === t.id} className={`tab px-1.5 text-[12px] ${tab === t.id ? "tab-active" : ""}`} onClick={() => pick(t.id)}>
-            {t.label}
-          </button>
-        ))}
-      </nav>
+      <div className="px-2.5 pb-2 pt-2">
+        <nav className="seg w-full justify-between" role="tablist" aria-label="Sohbet grupları">
+          {TABS.map((t) => (
+            <button key={t.id} role="tab" aria-selected={tab === t.id} className="seg-btn px-2" onClick={() => pick(t.id)}>
+              {t.label}
+            </button>
+          ))}
+        </nav>
+      </div>
 
       {creating && <NewTask onDone={() => setCreating(false)} />}
 
-      <div className="flex-1 overflow-y-auto p-1.5 flex flex-col gap-0.5">
+      <div className="flex-1 overflow-y-auto px-2 pb-2 flex flex-col gap-0.5">
         {tab === "gecmis" ? (
           <HistoryList />
         ) : tab === "projeler" ? (
@@ -99,7 +105,7 @@ export function Sidebar() {
           ) : (
             tree.map(([project, items]) => (
               <div key={project} className="mb-1">
-                <div className="flex items-center gap-1.5 px-2 h-7 text-muted" title={project}>
+                <div className="flex items-center gap-1.5 px-2.5 h-7 text-muted" title={project}>
                   <IconFolder size={14} />
                   <span className="truncate mono">{project.split("/").pop()}</span>
                 </div>

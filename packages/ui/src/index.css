@@ -359,6 +359,330 @@
   50% { transform: rotate(-8deg); }
 }
 
+/* ---------------- Cloudglide dashboard tasarımı (sadece görsel) ----------------
+   Workspace penceresi: Presence.html Graphite duvarı + cam panel/pill yüzeyler + 7 çizgili GlideMark. */
+.dash-root {
+  position: relative;
+  height: 100%;
+  display: flex;
+  gap: 12px;
+  padding: 12px;
+  overflow: hidden;
+  background: #14151b;
+}
+.dash-wall {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 0;
+  pointer-events: none;
+}
+.dash-root > :not(.dash-wall) {
+  position: relative;
+  z-index: 1;
+}
+.dash-side {
+  background: rgba(19, 19, 21, 0.74);
+  border: 0.75px solid rgba(255, 255, 255, 0.12);
+  border-radius: 22px;
+  backdrop-filter: blur(20px) saturate(1.15);
+  -webkit-backdrop-filter: blur(20px) saturate(1.15);
+  box-shadow: 0 8px 16px #150d161c, 0 2px 4px #10081522, inset 0 0 0 0.6px #ffffff14;
+  overflow: hidden;
+}
+.dash-side-head {
+  border-bottom: 0.75px solid rgba(255, 255, 255, 0.08);
+}
+.wordmark {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: #f4f1ec;
+}
+.glide-mark {
+  display: block;
+  flex: none;
+  color: #f4f1ec;
+}
+.glide-mark.live rect {
+  animation: glide-bars 1.05s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+.glide-mark.live rect:nth-child(2) { animation-delay: 0.12s; }
+.glide-mark.live rect:nth-child(3) { animation-delay: 0.24s; }
+.glide-mark.live rect:nth-child(4) { animation-delay: 0.36s; }
+.glide-mark.live rect:nth-child(5) { animation-delay: 0.48s; }
+.glide-mark.live rect:nth-child(6) { animation-delay: 0.6s; }
+.glide-mark.live rect:nth-child(7) { animation-delay: 0.72s; }
+@keyframes glide-bars {
+  0%, 100% { transform: scaleY(0.58); opacity: 0.62; }
+  50% { transform: scaleY(1); opacity: 1; }
+}
+/* Presence.html .group segmented control'ü */
+.seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 11px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 0.75px solid rgba(255, 255, 255, 0.07);
+}
+.seg-btn {
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 500;
+  color: #9a9a9a;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+  transition: background 0.2s, color 0.2s;
+}
+.seg-btn:hover {
+  color: #ebebeb;
+}
+.seg-btn[aria-selected="true"],
+.seg-btn[aria-pressed="true"] {
+  color: #f4f1ec;
+  background: rgba(255, 255, 255, 0.13);
+  box-shadow: 0 1px 3px #0002;
+}
+.dash-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+}
+.dash-top {
+  height: 44px;
+  border-radius: 16px;
+  background: rgba(19, 19, 21, 0.62);
+  border: 0.75px solid rgba(255, 255, 255, 0.1);
+  backdrop-filter: blur(18px) saturate(1.1);
+  -webkit-backdrop-filter: blur(18px) saturate(1.1);
+  box-shadow: 0 4px 12px #0b081020, inset 0 0 0 0.6px #ffffff10;
+}
+.dash-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  gap: 12px;
+}
+.dash-chat {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.chat-scroll {
+  flex: 1;
+  overflow-y: auto;
+}
+.chat-col {
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 28px 28px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.chat-empty {
+  margin-top: 64px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  text-align: center;
+  color: #9a9a9a;
+}
+.chat-empty-mark {
+  display: grid;
+  place-items: center;
+  width: 64px;
+  height: 64px;
+  border-radius: 20px;
+  background: rgba(19, 19, 21, 0.72);
+  border: 0.75px solid rgba(255, 255, 255, 0.12);
+  box-shadow: 0 8px 16px #150d161c, 0 2px 4px #10081522, inset 0 0 0 0.6px #ffffff2a;
+  backdrop-filter: blur(14px);
+  margin-bottom: 4px;
+}
+.chat-empty .greet {
+  color: #f4f1ec;
+  font-size: 20px;
+  font-weight: 550;
+  letter-spacing: -0.01em;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.55);
+}
+.chat-empty .text-muted {
+  color: #d9d5cf;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.6);
+}
+/* Sidebar sekme grubu (5 sekme) iki satıra sarılır; taşma yok */
+.dash-side .seg {
+  flex-wrap: wrap;
+  justify-content: center;
+  row-gap: 2px;
+}
+.dash-side .seg-btn {
+  height: 22px;
+  padding: 0 7px;
+  font-size: 11px;
+}
+
+.msg-user {
+  align-self: flex-end;
+  max-width: 80%;
+  background: rgba(255, 255, 255, 0.075);
+  border: 0.75px solid rgba(255, 255, 255, 0.12);
+  border-radius: 18px;
+  padding: 8px 14px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  backdrop-filter: blur(12px);
+}
+.note-box {
+  background: rgba(19, 19, 21, 0.6);
+  border: 0.75px solid rgba(255, 255, 255, 0.1);
+  border-radius: 14px;
+  backdrop-filter: blur(12px);
+}
+.dash-drawer {
+  width: 440px;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: rgba(19, 19, 21, 0.66);
+  border: 0.75px solid rgba(255, 255, 255, 0.1);
+  border-radius: 20px;
+  backdrop-filter: blur(18px) saturate(1.1);
+  -webkit-backdrop-filter: blur(18px) saturate(1.1);
+  box-shadow: 0 8px 16px #150d161c, 0 2px 4px #10081522, inset 0 0 0 0.6px #ffffff10;
+  overflow: hidden;
+}
+.dash-drawer-head {
+  border-bottom: 0.75px solid rgba(255, 255, 255, 0.08);
+}
+/* Composer — Cloudglide dock/composer yüzeyi (#131315f7, radius 26, cam kenarlık) */
+.composer-wrap {
+  padding: 8px 24px 18px;
+}
+.composer-dock {
+  position: relative;
+  background: #131315f7;
+  border-radius: 26px;
+  box-shadow: 0 8px 16px #150d161c, 0 2px 4px #10081522, inset 0 0 0 0.6px #ffffff2a;
+  padding: 12px 14px 10px;
+}
+.composer-dock::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 26px;
+  padding: 0.75px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.36), rgba(255, 255, 255, 0.12), rgba(255, 255, 255, 0.21));
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  pointer-events: none;
+}
+.composer-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 2px 2px 4px;
+}
+.composer-mark {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.05);
+  color: #f4f1ec;
+}
+.composer-input {
+  flex: 1;
+  width: 100%;
+  background: transparent;
+  border: none;
+  outline: none;
+  resize: none;
+  font-family: "Inter", system-ui, sans-serif;
+  font-size: 17px;
+  line-height: 1.25;
+  color: #f6f3ee;
+  caret-color: #f4f1ec;
+  min-height: 34px;
+  max-height: 220px;
+  padding: 4px 2px 0;
+}
+.composer-input::placeholder {
+  color: #8f8a93;
+}
+.composer-tools {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding-top: 8px;
+}
+/* Dashboard içi genel centilmenlik: pill düğmeler, cam kartlar */
+.dash-root .btn {
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.07);
+  border-color: rgba(255, 255, 255, 0.13);
+}
+.dash-root .btn:hover {
+  background: rgba(255, 255, 255, 0.12);
+}
+.dash-root .btn-primary,
+.dash-root .btn-ghost {
+  border-radius: 999px;
+}
+.dash-root .btn-ghost:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+.dash-root .card {
+  background: rgba(19, 19, 21, 0.74);
+  border: 0.75px solid rgba(255, 255, 255, 0.12);
+  border-radius: 18px;
+  backdrop-filter: blur(18px) saturate(1.1);
+  -webkit-backdrop-filter: blur(18px) saturate(1.1);
+  box-shadow: 0 8px 16px #150d161c, 0 2px 4px #10081522;
+}
+.dash-root .input {
+  background: rgba(255, 255, 255, 0.05);
+  border: 0.75px solid rgba(255, 255, 255, 0.12);
+  border-radius: 12px;
+}
+.dash-root .input:focus {
+  border-color: rgba(255, 255, 255, 0.28);
+}
+.dash-side .bg-hover {
+  background: rgba(255, 255, 255, 0.1);
+}
+.dash-side .border-line,
+.dash-drawer .border-line {
+  border-color: rgba(255, 255, 255, 0.08);
+}
+@media (prefers-reduced-motion: reduce) {
+  .glide-mark.live rect {
+    animation: none;
+  }
+}
+
 /* ---------------- Tasarım: Ada (Floating Island) ---------------- */
 .island-root {
   position: fixed;

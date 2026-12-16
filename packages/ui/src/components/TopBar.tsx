@@ -11,14 +11,14 @@ export function ContextBar({ compact = false }: { compact?: boolean }) {
   const warn = used > limit;
   return (
     <div className="flex items-center gap-2" title={ctx?.estimated ? "Tahmini token sayısı" : "Modelin bildirdiği token sayısı"}>
-      <div className={`${compact ? "w-16" : "w-28"} h-1.5 rounded-full bg-card border border-line overflow-hidden`}>
+      <div className={`${compact ? "w-16" : "w-28"} h-1 rounded-full bg-card border border-line overflow-hidden`}>
         <div className="h-full bg-muted" style={{ width: `${pct}%` }} />
       </div>
       <span className={`mono ${warn ? "text-text" : "text-muted"}`}>
         {ctx?.estimated ? "~" : ""}
         {(used / 1000).toFixed(1)}K/{(limit / 1000).toFixed(0)}K
       </span>
-      {warn && <span className="text-[11px] text-text border border-line rounded px-1.5">8K üstü — bağlam uzun</span>}
+      {warn && <span className="text-[11px] text-text border border-line rounded-full px-2">8K üstü — bağlam uzun</span>}
     </div>
   );
 }
@@ -57,17 +57,17 @@ export function TopBar({ onHud }: { onHud: () => void }) {
   const drawer = useStore((s) => s.drawer);
   const connected = useStore((s) => s.connected);
   return (
-    <header className="h-11 shrink-0 border-b border-line flex items-center gap-4 px-4">
-      <div className="font-medium truncate max-w-64">{active?.title ?? "Yaren"}</div>
+    <header className="dash-top shrink-0 flex items-center gap-3 px-3.5">
+      <div className="font-medium truncate max-w-64 text-text">{active?.title ?? "Yaren"}</div>
       <GoalEditor />
       <div className="flex-1" />
       {!connected && <span className="text-muted text-[12px]">Daemon bağlantısı yok (127.0.0.1:4096)</span>}
       <ContextBar />
-      <div className="flex items-center border border-line rounded-md overflow-hidden" role="tablist" aria-label="Mod">
-        <button role="tab" aria-selected className="h-7 px-2.5 text-[12px] text-text border-b-2 border-accent bg-card">
+      <div className="seg" role="tablist" aria-label="Mod">
+        <button role="tab" aria-selected className="seg-btn">
           Workspace
         </button>
-        <button role="tab" aria-selected={false} className="h-7 px-2.5 text-[12px] text-muted hover:bg-hover flex items-center gap-1" onClick={onHud}>
+        <button role="tab" aria-selected={false} className="seg-btn" onClick={onHud}>
           <IconCapsule size={13} /> Dive HUD
         </button>
       </div>

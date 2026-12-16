@@ -93,3 +93,70 @@ export function packBatch(pairs: ScreenPair[], ids: number[]): { x: Float64Array
   }
   return { x, xn, a, B };
 }
+
+/* ------------------------------ ADIM 3: dikkat dağıtıcı (titreme + gezgin cisim) ------------------------------ */
+
+export type DistractOpts = {
+  flicker?: number; // her piksele eklenen rastgele titreme genliği (normalize uzay, varsayılan 0.12)
+  objectSize?: number; // gezgin cismin kenar uzunluğu (piksel, varsayılan 5)
+  objectAmp?: number; // cismin parlaklık genliği (varsayılan 0.45)
+};
+
+const clampPx = (v: number) => (v < -0.5 ? -0.5 : v > 0.5 ? 0.5 : v);
+
+/**
+ * Dikkat dağıtıcılı kare çifti üretir (girdi: normalize edilmiş 32×32 RGB kare).
+ *  - `baseImg` üzerine HER ÇAĞRIDA farklı rastgele titreme (i.i.d. gürültü) eklenir,
+ *  - rastgele konumda parlak bir "gezgin cisim" (kare blok) boyanır,
+ *  - `xn` = bu bozulmuş karenin (dx,dy) kadar kaydırılmışı → **aynı aksiyon aynı kaymayı yapar**,
+ *    ama arka plan (titreme + cisim) her seferinde farklıdır (ezber bozucu).
+ */
+export function makeDistractedPair(
+  baseImg: Float64Array,
+  dx: number,
+  dy: number,
+  rng: () => number,
+  opts: DistractOpts = {},
+): ScreenPair {
+  const flicker = opts.flicker ?? 0.12;
+  const size = Math.max(1, opts.objectSize ?? 5);
+  const amp = opts.objectAmp ?? 0.45;
+  const f = new Float64Array(IMG_DIM);
+  for (let i = 0; i < IMG_DIM; i++) f[i] = clampPx(baseImg[i] + (rng() * 2 - 1) * flicker);
+  // gezgin cisim: rastgele konum + rastgele parlak/koyu kanal değerleri
+  const ox = Math.floor(rng() * (IMG_SIZE - size + 1));
+  const oy = Math.floor(rng() * (IMG_SIZE - size + 1));
+  const col = [0, 1, 2].map(() => (rng() < 0.5 ? -amp : amp));
+  for (let y = oy; y < oy + size; y++) {
+    for (let x = ox; x < ox + size; x++) {
+      const o = (y * IMG_SIZE + x) * 3;
+      f[o] = clampPx(f[o] + col[0]);
+      f[o + 1] = clampPx(f[o + 1] + col[1]);
+      f[o + 2] = clampPx(f[o + 2] + col[2]);
+    }
+  }
+  return { x: f, xn: shiftImage(f, dx, dy), a: Float64Array.from([dx, dy]), dx, dy };
+}
+
+/** Verilen görüntü indekslerinden dikkat dağıtıcılı çiftler üretir (aynı tohum → aynı küme). */
+export function buildDistractedPairs(
+  r: RawImages,
+  indices: number[],
+  opts: { perImage?: number; maxShift?: number; seed?: number; flicker?: number; objectSize?: number } = {},
+): ScreenPair[] {
+  const per = opts.perImage ?? 2;
+  const ms = opts.maxShift ?? 2;
+  const rng = makeRng(opts.seed ?? 123);
+  const acts: [number, number][] = [];
+  for (let dy = -ms; dy <= ms; dy++) for (let dx = -ms; dx <= ms; dx++) if (dx !== 0 || dy !== 0) acts.push([dx, dy]);
+  const pairs: ScreenPair[] = [];
+  for (const i of indices) {
+    const base = toInput(r, i);
+    const start = Math.floor(rng() * acts.length);
+    for (let k = 0; k < per; k++) {
+      const [dx, dy] = acts[(start + k * 3) % acts.length];
+      pairs.push(makeDistractedPair(base, dx, dy, rng, { flicker: opts.flicker, objectSize: opts.objectSize }));
+    }
+  }
+  return pairs;
+}

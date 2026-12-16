@@ -25,11 +25,13 @@ LeWorldModel ([lucas-maes/le-wm](https://github.com/lucas-maes/le-wm)) mantığ�
 - `model.ts` — `LeWM` sınıfı: `encode`, `predict`, `jepaStep` (pred MSE + λ·SIGReg geri yayılımı), `paramCount`
 - `sigreg.ts` — SIGReg (Epps–Pulley) öne/geri
 - `cem.ts` — CEM planlayıcı (`rolloutCost`, `cemPlan`)
-- `dataset.ts` — hazır veri seti okuyucu (`<ad>.bin` ham 32×32 RGB), ekran kaydırma çiftleri, batch paketleme
-- `tasks.ts` — Görev 1 `trainScreen` (+ `evaluateScreen`, `planDemo`), Görev 2 `trainTomato` + `predictRot`
+- `dataset.ts` — hazır veri seti okuyucu (`<ad>.bin` ham 32×32 RGB), ekran kaydırma çiftleri, batch paketleme,
+  `makeDistractedPair`/`buildDistractedPairs` (ADIM 3: rastgele titreme + gezgin cisim)
+- `tasks.ts` — Görev 1 `trainScreen` (+ `evaluateScreen`, `planDemo`), Görev 2 `trainTomato` + `predictRot`,
+  ADIM 3 `trainScreenDistracted` + `planDemoPair` + `cemVerdict`
 - `weights.ts` — `saveWeights` / `loadWeights`: JSON float dizileri; `weights-screen.json` / `weights-tomato.json`
   (atomik yazma; eksik/bozuk/uyumsuz dosyada `{ok:false, reason}` döner, model değişmez)
-- `cli.ts` — komut satırı: `screen`, `tomato` (`--save`, `--load`, `--weights PATH`)
+- `cli.ts` — komut satırı: `screen`, `screen-distracted`, `tomato` (`--save`, `--load`, `--weights PATH`)
 - `fetch-data.py` — hazır veri setlerini indirir → `<veri_dizini>/lewm/*.bin|json`
 
 ## Veri (hazır, elle toplama yok)
@@ -52,6 +54,8 @@ bun run lewm -- tomato                              # Görev 2 eğitimi + doğru
 bun run lewm -- screen --save                       # eğit + ağırlıkları kaydet (weights-screen.json)
 bun run lewm -- screen --load --save --epochs 10    # varsa ağırlıkları yükle, kaldığı yerden devam et
 bun run lewm -- tomato --load --save                # domates için: weights-tomato.json (encoder + head)
+bun run lewm -- screen-distracted                   # ADIM 3: dikkat dağıtıcılı eğitim (titreme + gezgin cisim) + CEM kararı
+bun run lewm -- screen-distracted --epochs 6 --save # ağırlıklar: weights-screen-distracted.json
 # seçenekler: --data DIR --epochs 6 --batch 16 --lr 0.002 --lambda 0.05 --num-proj 128 --weights PATH
 bun test packages/daemon/test/lewm-mini.test.ts     # birim/entegrasyon testleri
 ```
@@ -83,14 +87,28 @@ tahmin/loss seviyesi korunur.
   `--save` → 23.0 MB dosya; ardından `--load --save` → "ağırlık yüklendi (1,137,536 parametre) → kaldığı yerden devam",
   eğitim kaybı taze başlangıçta 0.632 iken bu kez **0.428**'den başladı; doğrulama pred 0.219 → 0.132.
   (Bu yalnızca ağırlıkların korunduğunu kanıtlar; **dinamik hâlâ öğrenilmedi** — CEM planı yine yanlış.)
-- **Testler:** 8 birim/entegrasyon testi yeşil (parametre, SIGReg, CEM oyuncak, sentetik eğitim, sentetik domates,
-  ağırlık kaydet/yükle ×2, domates head kaydet/yükle);
+- **Dikkat dağıtıcı testi (ADIM 3 — `screen-distracted`):** Her epoch eğitim çiftleri yeniden üretilir; aynı kare + aynı
+  `(dx,dy)` için rastgele titreme (i.i.d. ±0.12) ve rastgele konumda parlak 5×5 "gezgin cisim" eklenir; `xn` yine
+  `x`'in `(dx,dy)` kaymasıdır. Doğrulama kümesi sabit tohumlu.
+  - Sentetik 24 kare, 30 adım (birim test): loss 0.3249 → 0.2280, valPred 0.0551, latentStd 0.257, 16/16 aktif (collapse yok).
+    CEM: hedef (−2,0) → plan (2,2); maliyet sıfır-eylem 0.2873 → 0.2691 (**−6.3%**).
+  - Gerçek CIFAR 100 kare, 60 adım (6 epoch, 106 sn): loss 0.6336 → 0.3585, valPred 0.1007, latentStd 0.557, 96/96 aktif.
+    CEM: hedef (0,−2) → plan (−6,1); maliyet 7.7472 → 7.1972 (**−7.1%**).
+  - Aynı ağırlıklardan devam (`--load`, +1 epoch = 10 adım): ilk adım kaybı **0.3036** (kaldığı seviye), valPred 0.1020.
+    CEM: hedef (0,−2) → plan (3,−7); maliyet 8.3689 → 6.5643 (**−21.5%**).
+  - **Dürüst yorum:** `cemVerdict` "gürültüyü yok saydı" diyebilmek için planın hedefe ±1 isabet ETMESİNİ ve
+    maliyetin ≥%2 düşmesini birlikte arar. Üç koşuda da maliyet düştü (−7.1%, −21.5%) ama **planlanan eylem
+    hedefle uyuşmadı** (hedef (0,−2) → plan (−6,1) / (3,−7)) → karar **"gürültüyü yok sayamadı, dikkat dağıtıcıya
+    takıldı"**. Eğitim dikkat dağıtıcı altında çalışıyor (loss↓, collapse yok, ağırlıktan devam ediyor) ama
+    "eylem → kayma" kuralı hâlâ öğrenilmedi; maliyet düşüşü tek başına planlama başarısı değildir.
+    Bu yüzden burada da **"öğrendi" denmez**.
+- **Testler:** 10 birim/entegrasyon testi yeşil (parametre, SIGReg, CEM oyuncak, sentetik eğitim, sentetik domates,
+  ağırlık kaydet/yükle ×2, domates head kaydet/yükle, ADIM 3 ×2);
   bu testler **sentetik/küçük veriyle sınamadır — öğrenilmiş dünya modeli kanıtı değildir.**
 
 ## Sınırlar / notlar
 
-- **İskelet kuruldu, dinamik henüz öğrenilmedi.** Sıradaki işler: dikkat dağıtıcılı eğitim (ADIM 3), görülmemiş
-  kaydırma (unseen shift) testi (ADIM 4).
+- **İskelet kuruldu, dinamik henüz öğrenilmedi.** Sıradaki iş: görülmemiş kaydırma (unseen shift) testi (ADIM 4).
 - Ağırlıklar `--save` ile JSON kaydedilir, `--load` ile yüklenir. Optimizer (Adam) durumu kaydedilmez; devam
   eğitiminde Adam momentleri sıfırdan başlar.
 - Görüntüler MLP encoder'a ham piksel olarak girer (CNN/ViT yok); 32×32'de CPU'da hızlı kalsın diye.

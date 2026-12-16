@@ -80,7 +80,8 @@ export async function readScreenGeometry(): Promise<ScreenGeometry> {
   }
   if (which("kscreen-doctor")) {
     try {
-      const r = await run(["kscreen-doctor", "-o"], { timeoutMs: 2500 });
+      // Sistem yükü altında kscreen-doctor 2.5 sn'yi aşabiliyor (ölçüm: 1.5 sn boşta, >6 sn yükte) → fallback'e düşmesin
+      const r = await run(["kscreen-doctor", "-o"], { timeoutMs: 8000 });
       if (r.code === 0) {
         const g = parseKscreenGeometry(r.stdout);
         if (g) return geoOf(g.width, g.height, true, "kscreen-doctor");

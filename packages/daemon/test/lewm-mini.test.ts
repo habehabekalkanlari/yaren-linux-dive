@@ -3,11 +3,11 @@ import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cemPlan, type Planner } from "../src/lewm-mini/cem";
-import { IMG_DIM, IMG_SIZE, shiftImage, type RawImages, type ScreenPair } from "../src/lewm-mini/dataset";
+import { IMG_DIM, IMG_SIZE, makeDistractedPair, shiftImage, toInput, type RawImages, type ScreenPair } from "../src/lewm-mini/dataset";
 import { DEFAULT_LEWM_CONFIG, LeWM } from "../src/lewm-mini/model";
 import { Linear, makeRng, randn } from "../src/lewm-mini/nn";
 import { SIGReg } from "../src/lewm-mini/sigreg";
-import { evaluateScreen, predictRot, trainScreen, trainTomato } from "../src/lewm-mini/tasks";
+import { cemVerdict, evaluateScreen, planDemoPair, predictRot, trainScreen, trainScreenDistracted, trainTomato } from "../src/lewm-mini/tasks";
 import { loadWeights, saveWeights } from "../src/lewm-mini/weights";
 
 /** Testlerde hızlı çalışsın diye küçük yapı (üretim varsayılanı 1.14M — ilk testte doğrulanır). */
@@ -291,5 +291,81 @@ describe("LeWM-mini — görev 2: domates 'yarın çürür mü?'", () => {
     for (const idx of [0, 1, 20, 39]) {
       expect(predictRot(m2, h2, raw, idx)).toBeCloseTo(predictRot(r.model, r.head, raw, idx), 12);
     }
+  });
+});
+
+/* ------------------------------ ADIM 3: dikkat dağıtıcı ------------------------------ */
+
+function synthScreenRaw(n: number): RawImages {
+  const data = new Uint8Array(n * IMG_DIM);
+  const rng = makeRng(321);
+  for (let i = 0; i < n; i++) {
+    for (let p = 0; p < IMG_SIZE * IMG_SIZE; p++) {
+      const o = i * IMG_DIM + p * 3;
+      const v = Math.floor(60 + rng() * 80);
+      data[o] = v;
+      data[o + 1] = v;
+      data[o + 2] = v;
+    }
+    const bx = Math.floor(rng() * 20);
+    const by = Math.floor(rng() * 20);
+    for (let y = by; y < by + 8; y++) {
+      for (let x = bx; x < bx + 8; x++) {
+        const o = i * IMG_DIM + (y * IMG_SIZE + x) * 3;
+        data[o] = 220;
+        data[o + 1] = Math.floor(80 + rng() * 100);
+        data[o + 2] = 60;
+      }
+    }
+  }
+  return { n, data, meta: { source: "synthetic-screen" } };
+}
+
+describe("LeWM-mini — ADIM 3: dikkat dağıtıcı (titreme + gezgin cisim) ve CEM", () => {
+  test("makeDistractedPair: aynı aksiyon aynı kaymayı yapar; arka plan her çağrıda farklı", () => {
+    const raw = synthScreenRaw(4);
+    const base = toInput(raw, 0);
+    const p1 = makeDistractedPair(base, 2, -1, makeRng(1));
+    const p2 = makeDistractedPair(base, 2, -1, makeRng(2));
+    expect(Array.from(p1.a)).toEqual([2, -1]);
+    // xn = x'in (dx,dy) kaydırılmışı (her iki örnekte de aynı kural)
+    expect(Array.from(p1.xn)).toEqual(Array.from(shiftImage(p1.x, 2, -1)));
+    expect(Array.from(p2.xn)).toEqual(Array.from(shiftImage(p2.x, 2, -1)));
+    // arka planlar farklı: titreme + gezgin cisim rastgele → x'ler farklı
+    let diff = 0;
+    for (let i = 0; i < 600; i++) if (p1.x[i] !== p2.x[i]) diff++;
+    expect(diff).toBeGreaterThan(100);
+    // temiz kareden de bozulmuş (pixel 0 titreme ile değişir)
+    expect(p1.x[0]).not.toBe(base[0]);
+  });
+
+  test("distracted 30 adım: loss düşüyor mu, collapse var mı, CEM maliyeti düşüyor mu? (dürüst rapor)", () => {
+    const raw = synthScreenRaw(24);
+    const res = trainScreenDistracted(raw, {
+      epochs: 15,
+      batchSize: 8,
+      lr: 2e-3,
+      sigregWeight: 0.05,
+      numProj: 32,
+      seed: 3,
+      pairsPerImage: 1,
+      model: SMALL,
+    });
+    expect(res.history.length).toBeGreaterThanOrEqual(30);
+    const first = res.history[0];
+    const last = res.history[res.history.length - 1];
+    const collapsed = res.valLatentStd < 0.15 || res.valActiveDims < SMALL.latent * 0.25;
+    const pair = res.valPairs[0];
+    expect(pair).toBeTruthy();
+    const demo = planDemoPair(res.model, pair);
+    const verdict = cemVerdict(demo);
+    console.log(
+      `[ADIM3] adım=${res.history.length} | eğitim loss ${first.loss.toFixed(4)} → ${last.loss.toFixed(4)} | valPred ${res.valPredLoss.toFixed(4)} | latentStd ${res.valLatentStd.toFixed(3)}, aktif ${res.valActiveDims}/${SMALL.latent} (collapse=${collapsed}) | CEM hedef (${pair.dx},${pair.dy}) → plan (${demo.planned.x},${demo.planned.y}) | maliyet sıfır-eylem ${demo.costZeroAction.toFixed(4)} → planlanan ${demo.costPlanned.toFixed(4)} | sonuç: ${verdict}`,
+    );
+    // Ölçümün yapıldığını ve raporun tutarlı olduğunu doğrular; CEM sonucunu olduğu gibi raporlar (zorla yeşil yok).
+    expect(last.loss).toBeLessThan(first.loss);
+    expect(collapsed).toBe(false);
+    expect(Number.isFinite(demo.costPlanned)).toBe(true);
+    expect(verdict === "gürültüyü yok saydı" || verdict === "gürültüyü yok sayamadı, dikkat dağıtıcıya takıldı").toBe(true);
   });
 });

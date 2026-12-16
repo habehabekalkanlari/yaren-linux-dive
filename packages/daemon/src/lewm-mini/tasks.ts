@@ -9,7 +9,7 @@
  *   encoder + doğrusal başlık + SIGReg ile BCE eğitimi; çıktı: çürüme olasılığı.
  */
 import { cemPlan, rolloutCost, type CemResult, type Planner } from "./cem";
-import { IMG_DIM, shiftImage, toInput, packBatch, type RawImages, type ScreenPair } from "./dataset";
+import { buildDistractedPairs, IMG_DIM, shiftImage, toInput, packBatch, type RawImages, type ScreenPair } from "./dataset";
 import { LeWM, type LeWMConfig } from "./model";
 import { Linear, makeRng } from "./nn";
 import { SIGReg } from "./sigreg";
@@ -320,4 +320,127 @@ export function trainTomato(raw: RawImages, opts: TomatoOpts = {}): TomatoTrainR
     valActiveDims: vstats.activeDims,
     paramCount: model.paramCount + head.paramCount,
   };
+}
+
+/* ------------------------------ ADIM 3: dikkat dağıtıcılı eğitim + CEM kararı ------------------------------ */
+
+export type DistractedTrainOpts = TrainOpts & {
+  valFrac?: number;
+  flicker?: number; // titreme genliği (varsayılan 0.12)
+  maxShift?: number; // eylem aralığı (varsayılan 2 → [-2..2]²)
+  pairsPerImage?: number; // görüntü başına çift (varsayılan 2)
+  objectSize?: number; // gezgin cisim boyu (varsayılan 5)
+};
+
+export type DistractedTrainResult = ScreenTrainResult & { valPairs: ScreenPair[] };
+
+/**
+ * Görev 1 — DİKKAT DAĞITICILI varyant: her epoch eğitim çiftleri YENİDEN üretilir.
+ * Aynı CIFAR karesi + aynı (dx,dy) için titreme ve gezgin cisim her seferinde farklıdır → piksel ezberi bozulur;
+ * yalnızca "eylem → kayma" ilişkisi öğrenilebilir. Doğrulama kümesi sabit tohumludur (dürüst kıyas).
+ */
+export function trainScreenDistracted(raw: RawImages, opts: DistractedTrainOpts = {}): DistractedTrainResult {
+  const epochs = opts.epochs ?? 6;
+  const batchSize = opts.batchSize ?? 16;
+  const lr = opts.lr ?? 2e-3;
+  const lam = opts.sigregWeight ?? 0.05;
+  const flicker = opts.flicker ?? 0.12;
+  const maxShift = opts.maxShift ?? 2;
+  const perImage = opts.pairsPerImage ?? 2;
+  const objectSize = opts.objectSize;
+  const seed = opts.seed ?? 7;
+  const { train, val } = splitIndices(raw.n, opts.valFrac ?? 0.2, 5);
+  const model = opts.modelObj ?? new LeWM(opts.model);
+  const sigreg = new SIGReg(17, opts.numProj ?? 128, makeRng(99));
+  const adam = model.optimizer(lr);
+  const history: StepLog[] = [];
+  let step = 0;
+  const shuffleRng = makeRng(seed);
+
+  // Doğrulama çiftleri: sabit tohum (değerlendirme boyunca aynı)
+  const valPairs = buildDistractedPairs(raw, val, { perImage, maxShift, flicker, objectSize, seed: 1200 + seed });
+
+  for (let ep = 0; ep < epochs; ep++) {
+    // HER EPOCH yeni dikkat dağıtıcı (farklı titreme + farklı gezgin cisim konumu)
+    const pairs = buildDistractedPairs(raw, train, { perImage, maxShift, flicker, objectSize, seed: (seed + 1) * 1000 + ep });
+    const order = Array.from({ length: pairs.length }, (_, i) => i);
+    for (let i = order.length - 1; i > 0; i--) {
+      const j = Math.floor(shuffleRng() * (i + 1));
+      [order[i], order[j]] = [order[j], order[i]];
+    }
+    for (let start = 0; start + batchSize <= order.length; start += batchSize) {
+      const ids = order.slice(start, start + batchSize);
+      const batch = packBatch(pairs, ids);
+      adam.zeroGrad();
+      const res = model.jepaStep(batch, batch.B, { sigreg, sigregWeight: lam, backward: true });
+      adam.step();
+      step++;
+      const log: StepLog = { step, epoch: ep + 1, ...res };
+      history.push(log);
+      opts.onLog?.(log);
+    }
+  }
+
+  const ev = evaluateScreen(model, opts.valPairs ?? valPairs, { batchSize, sigregWeight: lam, numProj: opts.numProj ?? 128 });
+  return {
+    model,
+    history,
+    valPredLoss: ev.predLoss,
+    valSigregLoss: ev.sigregLoss,
+    valLatentStd: ev.latentStd,
+    valActiveDims: ev.activeDims,
+    paramCount: model.paramCount,
+    valPairs,
+  };
+}
+
+/** Verilen bir (start, next) çifti için CEM planı: başlangıç latenti çiftin x'inden, hedef latenti xn'inden gelir. */
+export function planDemoPair(model: LeWM, pair: ScreenPair, seed = 3): PlanDemo {
+  const z0 = model.encode(pair.x).z;
+  const goal = model.encode(pair.xn).z;
+  return cemOnLatents(model, z0, goal, { dx: pair.dx, dy: pair.dy }, seed);
+}
+
+function cemOnLatents(
+  model: LeWM,
+  z0: Float64Array,
+  goal: Float64Array,
+  target: { dx: number; dy: number },
+  seed: number,
+): PlanDemo {
+  const planner: Planner = { latent: model.cfg.latent, actionDim: 2, predict: (z, a) => model.predict(z, a) };
+  const res: CemResult = cemPlan(planner, {
+    start: z0,
+    goal,
+    horizon: 1,
+    numSamples: 96,
+    nSteps: 8,
+    topk: 12,
+    varScale: 2.0,
+    seed,
+  });
+  const zeroCost = rolloutCost(planner, z0, [Float64Array.from([0, 0])], goal);
+  return {
+    target,
+    planned: { x: Math.round(res.actions[0][0]), y: Math.round(res.actions[0][1]) },
+    costZeroAction: zeroCost,
+    costPlanned: res.cost,
+    history: res.history,
+  };
+}
+
+export type CemVerdictText = "gürültüyü yok saydı" | "gürültüyü yok sayamadı, dikkat dağıtıcıya takıldı";
+
+/**
+ * Dürüst CEM kararı: "gürültüyü yok saydı" demek için İKİ koşul birlikte gerekir:
+ *  (1) planlanan eylem hedefe ±tol (±1) isabet ediyor,
+ *  (2) maliyet sıfır-eylem maliyetinden en az %2 düşük.
+ * Maliyet düşse bile plan hedefi tutturamıyorsa "yok sayamadı" denir — latent uzayda maliyeti
+ * düşüren herhangi bir eylem bulmak planlama başarısı değildir.
+ */
+export function cemVerdict(demo: PlanDemo, margin = 0.98, tol = 1): CemVerdictText {
+  const hit =
+    Math.abs(demo.planned.x - demo.target.dx) <= tol && Math.abs(demo.planned.y - demo.target.dy) <= tol;
+  const cheaper = demo.costPlanned < demo.costZeroAction * margin;
+  return hit && cheaper ? "gürültüyü yok saydı" : "gürültüyü yok sayamadı, dikkat dağıtıcıya takıldı";
 }

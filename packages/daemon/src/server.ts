@@ -41,7 +41,7 @@ import {
 } from "./onboarding";
 import { SPEC_TIMING, predictSpeculativeIntent, preparePlan, speculativePrewarmEnabled } from "./speculation";
 import { classifyConfirmationReply } from "./safety";
-import { cancelTts, setTtsEmitter, speakTts, ttsStatus } from "./tts";
+import { cancelTts, setTtsEmitter, speakTts, tts, ttsStatus } from "./tts";
 
 const VERSION = "0.1.0";
 const db = openDb();
@@ -523,8 +523,12 @@ on("POST", "/voice/ear/stream", () => {
   let sess: EarSession | null = null;
   return sse(
     async (emit) => {
-      sess = new EarSession((e) => {
-        if (e.ev === "update") {
+      sess = new EarSession(
+        (e) => {
+        if (e.ev === "barge") {
+          // Kullanıcı TTS konuşurken sesli kesiyor: sadece konuşuyorsa durdur.
+          if (tts.isSpeaking()) cancelTts("barge-in");
+        } else if (e.ev === "update") {
           const text = stripWakeWord(e.text);
           emit("update", { t: e.t, text, raw: e.text, words: e.words, guess: e.guess });
           if (text.trim()) setPresence("voice");
@@ -541,7 +545,9 @@ on("POST", "/voice/ear/stream", () => {
           emit(e.ev, e);
           if (e.ev === "ready") setPresence("listen");
         }
-      });
+        },
+        { isTtsSpeaking: () => tts.isSpeaking() },
+      );
       earSess = sess;
       const r = sess.start();
       if (!r.ok) {

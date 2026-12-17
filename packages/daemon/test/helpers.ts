@@ -22,6 +22,8 @@ export async function startDaemon(opts: { port: number; providerPorts: [number, 
       YAREN_PROVIDER_PORTS: opts.providerPorts.join(","),
       // Testlerde otomatik Piper konuşması kapalı (gerçek ses çıkmaz; tts.test.ts kendi sahte binlerini kullanır)
       YAREN_TTS: "0",
+      // Testlerde gerçek Seda/Earlybird modeli ısıtılmasın; ısınma testleri açıkça açar
+      YAREN_VOICE_PREWARM: "0",
       ...opts.env,
     },
   });

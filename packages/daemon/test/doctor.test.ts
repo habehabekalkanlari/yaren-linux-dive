@@ -1,5 +1,5 @@
 import { describe, test, expect, afterEach } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Database } from "bun:sqlite";
@@ -45,8 +45,36 @@ function makeDataDir(config: unknown | null): string {
   return dir;
 }
 
+/** Sahte Seda kurulumu: model dosyaları + python. Geçersiz yol verilirse oluşturulmaz. */
+function fakeSeda(dir: string, opts: { model?: string; python?: string } = {}) {
+  const model = opts.model ?? join(dir, "seda-model");
+  const python = opts.python ?? join(dir, "seda-python");
+  if (!opts.model) {
+    mkdirSync(join(model, "lm"), { recursive: true });
+    mkdirSync(join(model, "vad"), { recursive: true });
+    for (const f of [
+      "encoder.int8.onnx",
+      "decoder.onnx",
+      "joiner.int8.onnx",
+      "tokens.txt",
+      "lm/rnnlm.int8.onnx",
+      "lm/2gram.fst",
+      "vad/silero_vad.onnx",
+    ]) {
+      writeFileSync(join(model, f), "x");
+    }
+  }
+  if (!opts.python) writeFileSync(python, "#!/bin/sh\n", { mode: 0o755 });
+  return { YAREN_STT_ENGINE: "seda", YAREN_SEDA_MODEL: model, YAREN_SEDA_PYTHON: python };
+}
+
 /** doctor CLI'yi ayrı süreçte çalıştır. */
-async function runDoctor(env: { port: number; dataDir: string; providerPorts: [number, number, number] }) {
+async function runDoctor(env: {
+  port: number;
+  dataDir: string;
+  providerPorts: [number, number, number];
+  extraEnv?: Record<string, string>;
+}) {
   const proc = Bun.spawn(["bun", DOCTOR], {
     cwd: ROOT,
     stdout: "pipe",
@@ -56,6 +84,7 @@ async function runDoctor(env: { port: number; dataDir: string; providerPorts: [n
       YAREN_PORT: String(env.port),
       YAREN_DATA_DIR: env.dataDir,
       YAREN_PROVIDER_PORTS: env.providerPorts.join(","),
+      ...env.extraEnv,
     },
   });
   const started = Date.now();
@@ -79,7 +108,7 @@ describe("Yaren Linux Dive — doctor", () => {
     const dataDir = makeDataDir(null);
     cleanups.push(() => rmSync(dataDir, { recursive: true, force: true }));
 
-    const r = await runDoctor({ port, dataDir, providerPorts: [p1, p2, p3] });
+    const r = await runDoctor({ port, dataDir, providerPorts: [p1, p2, p3], extraEnv: fakeSeda(dataDir) });
     expect(r.code).toBe(1);
     expect(r.lines[0]).toBe(HEADER);
     expect(r.out).toContain(`❌ Daemon: 127.0.0.1:${port} kapalı`);
@@ -106,11 +135,12 @@ describe("Yaren Linux Dive — doctor", () => {
     const dataDir = makeDataDir({ provider: "ollama", model: "sahte:4b" });
     cleanups.push(() => rmSync(dataDir, { recursive: true, force: true }));
 
-    const r = await runDoctor({ port, dataDir, providerPorts: [p1, p2, p3] });
+    const r = await runDoctor({ port, dataDir, providerPorts: [p1, p2, p3], extraEnv: fakeSeda(dataDir) });
     expect(r.code).toBe(0);
     expect(r.lines[0]).toBe(HEADER);
     expect(r.out).toContain(`✅ Daemon: 127.0.0.1:${port} ayakta`);
     expect(r.out).toContain("✅ TTS:");
+    expect(r.out).toContain("✅ STT: seda / balanced / model yolu var");
     expect(r.out).toContain("✅ Sağlayıcı: ollama / sahte:4b");
     expect(r.out).toContain(`ℹ️ Ollama (${p1}): açık`);
     expect(r.out).toContain(`ℹ️ LM Studio (${p2}): kapalı`);
@@ -126,7 +156,7 @@ describe("Yaren Linux Dive — doctor", () => {
     const dataDir = makeDataDir(null);
     cleanups.push(() => rmSync(dataDir, { recursive: true, force: true }));
 
-    const r = await runDoctor({ port, dataDir, providerPorts: [p1, p2, p3] });
+    const r = await runDoctor({ port, dataDir, providerPorts: [p1, p2, p3], extraEnv: fakeSeda(dataDir) });
     expect(r.code).toBe(1);
     expect(r.lines[0]).toBe(HEADER);
     expect(r.out).toContain(`✅ Daemon: 127.0.0.1:${port} ayakta`);
@@ -141,7 +171,7 @@ describe("Yaren Linux Dive — doctor", () => {
     const dataDir = makeDataDir({ provider: "custom", model: "m", custom: { name: "X", baseUrl: "", model: "m", allowImages: false } });
     cleanups.push(() => rmSync(dataDir, { recursive: true, force: true }));
 
-    const r = await runDoctor({ port, dataDir, providerPorts: [p1, p2, p3] });
+    const r = await runDoctor({ port, dataDir, providerPorts: [p1, p2, p3], extraEnv: fakeSeda(dataDir) });
     expect(r.code).toBe(1);
     expect(r.out).toContain("❌ Sağlayıcı: yapılandırma yok");
   }, 15000);
@@ -154,10 +184,49 @@ describe("Yaren Linux Dive — doctor", () => {
     const dataDir = makeDataDir({ provider: "ollama", model: "sahte:4b" });
     cleanups.push(() => rmSync(dataDir, { recursive: true, force: true }));
 
-    const r = await runDoctor({ port, dataDir, providerPorts: [p1, p2, p3] });
+    const r = await runDoctor({ port, dataDir, providerPorts: [p1, p2, p3], extraEnv: fakeSeda(dataDir) });
     expect(r.code).toBe(1);
     expect(r.out).toContain("✅ Daemon:");
     expect(r.out).toContain("❌ TTS:");
     expect(r.ms).toBeLessThan(3000);
+  }, 15000);
+
+  test("STT: seda modeli yoksa ❌ STT satırı yolu gösterir ve çıkış kodu 1", async () => {
+    const port = await freePort();
+    const daemon = fakeDaemon(port);
+    cleanups.push(() => daemon.stop(true));
+    const [p1, p2, p3] = [await freePort(), await freePort(), await freePort()];
+    const dataDir = makeDataDir({ provider: "ollama", model: "sahte:4b" });
+    cleanups.push(() => rmSync(dataDir, { recursive: true, force: true }));
+    const missing = join(dataDir, "yok-seda-model");
+
+    const r = await runDoctor({
+      port,
+      dataDir,
+      providerPorts: [p1, p2, p3],
+      extraEnv: fakeSeda(dataDir, { model: missing }),
+    });
+    expect(r.code).toBe(1);
+    expect(r.out).toContain(`✅ Daemon: 127.0.0.1:${port} ayakta`);
+    expect(r.out).toContain(`❌ STT: seda modeli bulunamadı: ${missing}`);
+  }, 15000);
+
+  test("STT: seda python yoksa ❌ STT satırı yolu gösterir", async () => {
+    const port = await freePort();
+    const daemon = fakeDaemon(port);
+    cleanups.push(() => daemon.stop(true));
+    const [p1, p2, p3] = [await freePort(), await freePort(), await freePort()];
+    const dataDir = makeDataDir({ provider: "ollama", model: "sahte:4b" });
+    cleanups.push(() => rmSync(dataDir, { recursive: true, force: true }));
+    const missing = join(dataDir, "yok-python");
+
+    const r = await runDoctor({
+      port,
+      dataDir,
+      providerPorts: [p1, p2, p3],
+      extraEnv: fakeSeda(dataDir, { python: missing }),
+    });
+    expect(r.code).toBe(1);
+    expect(r.out).toContain(`❌ STT: seda python bulunamadı: ${missing}`);
   }, 15000);
 });

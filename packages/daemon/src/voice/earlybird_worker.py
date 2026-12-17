@@ -54,13 +54,15 @@ def main():
     ap.add_argument("--threads", type=int, default=1)
     ap.add_argument("--wav", default=None, help="test: 16 kHz mono PCM WAV akıt")
     ap.add_argument("--no-guess", action="store_true")
+    ap.add_argument("--language", default=os.environ.get("YAREN_STT_LANG", "tr"))
     a = ap.parse_args()
 
     from earlybird import Earlybird, STEP, SR
 
     t0 = time.time()
     eb = Earlybird.from_pretrained(a.model, threads=a.threads)
-    emit({"ev": "ready", "loadMs": int((time.time() - t0) * 1000), "threads": a.threads, "sr": SR, "step": STEP})
+    # Earlybird-29M İngilizce-only bir modeldir; Türkçe kilidi daemon çıktı kapısında uygulanır.
+    emit({"ev": "ready", "loadMs": int((time.time() - t0) * 1000), "threads": a.threads, "sr": SR, "step": STEP, "lang": a.language})
 
     stream = eb.stream(guess=0 if a.no_guess else 2)
 

@@ -2,26 +2,38 @@ import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { audit } from "./audit";
 import { DATA_DIR } from "./config";
+import { HighPassFilter } from "./high-pass";
+import { checkFinal, isLikelyForeign, sttLang, sttMinConfidence, vadRms } from "./stt-guard";
+
+export { HighPassFilter } from "./high-pass";
 
 /**
- * Yaren'in yerel kulağı — Earlybird-29M (MIT, Moonshine streaming) ile CANLI konuşma → metin.
+ * Yaren'in yerel kulağı — Seda v0.2 (varsayılan, Türkçe) veya Earlybird-29M (Moonshine streaming)
+ * ile CANLI konuşma → metin. Motor `YAREN_STT_ENGINE=seda|earlybird` ile seçilir; varsayılan seda.
  *
- * - Ses bu makineden ÇIKMAZ: model `packages/daemon/src/voice/model/` içinden yüklenir, ağ yok.
- * - Python ortamı: `<veri>/voice/venv` (torch CPU, transformers>=5, numpy, safetensors);
- *   kurulum: `bash packages/daemon/src/voice/setup-venv.sh`.
- * - Akış: daemon mikrofonu (parec → arecord; 16 kHz mono s16le) → `earlybird_worker.py` stdin →
+ * - Ses bu makineden ÇIKMAZ: modeller yerel dizinden yüklenir, ağ yok.
+ * - Seda: Python `<veri>/voice-seda/venv/bin/python` (YAREN_SEDA_PYTHON), model
+ *   `<veri>/voice-seda/model` (YAREN_SEDA_MODEL), mode `balanced` (YAREN_SEDA_MODE), threads 2
+ *   (YAREN_SEDA_THREADS). Seda eksikse sessizce Earlybird'e DÜŞÜLMEZ; açık hata verilir.
+ * - Earlybird: Python `<veri>/voice/venv` (YAREN_VOICE_PYTHON), model `voice/model`
+ *   (YAREN_VOICE_MODEL_DIR); kurulum: `bash packages/daemon/src/voice/setup-venv.sh`.
+ * - Akış: daemon mikrofonu (parec → arecord; 16 kHz mono s16le) → worker stdin →
  *   stdout JSON satırları (ready / update / final / error) → SSE (`POST /voice/ear/stream`).
- * - Model yüklemesi bu CPU'da ~20-30 sn sürer: bir oturum bitince worker arka planda yeniden ısıtılır
- *   (`prewarmEar`, TTL 10 dk; `YAREN_VOICE_PREWARM=0` kapatır), sonraki basış anında hazırdır.
+ * - Model yüklemesi bu CPU'da ~12-30 sn sürer: daemon açılışında ve her oturum bitince worker
+ *   arka planda ısıtılır (`prewarmEar`, TTL 10 dk; `YAREN_VOICE_PREWARM=0` kapatır). Isınma
+ *   sürerken açılan oturum hazır olana kadar bekler; hata vermez.
  * - Dinleme yalnızca kullanıcı başlatınca olur. Durdurunca (`POST /voice/ear/stop`) mikrofon
  *   kapanır, worker kalan sesi çözüp `final` yollar. Bağlantı kesilirse süreçler öldürülür.
  * - Model / venv / mikrofon yoksa açıkça söylenir; metin UYDURULMAZ.
  */
 
+export type EarEngine = "seda" | "earlybird";
+
 export type EarStatus = {
   ok: boolean;
-  engine: "earlybird";
+  engine: EarEngine;
   model: string;
+  mode?: string;
   reason?: string;
   hint?: string;
   python?: string;
@@ -52,6 +64,8 @@ export const BARGE_MIN_RMS = 400;
 export const BARGE_MIN_WINDOWS = 8;
 /** Taban alt sınırı (RMS). */
 export const BARGE_FLOOR = 500;
+/** 16 kHz mono s16le'de 30 ms'lik RMS penceresi (bayt). */
+const PCM_WINDOW_BYTES = ((16000 * BARGE_WINDOW_MS) / 1000) * 2;
 
 /** Eşik çarpanı: YAREN_BARGE_RATIO (varsayılan 1.3, > 1 olmalı). */
 export function bargeRatio(): number {
@@ -75,6 +89,14 @@ export function bargeMinAbove(): number {
 /** Debug logu açık mı? YAREN_BARGE_DEBUG=1 ise açıktır. */
 export function bargeDebugEnabled(): boolean {
   return process.env.YAREN_BARGE_DEBUG === "1";
+}
+
+/** Mikrofon high-pass kesim frekansı: YAREN_HIGHPASS_HZ (varsayılan 180, 0 = kapalı). */
+export function highPassCutoffHz(): number {
+  const raw = process.env.YAREN_HIGHPASS_HZ;
+  if (raw === undefined || raw.trim() === "") return 180;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? n : 180;
 }
 
 function bargeLog(message: string) {
@@ -219,8 +241,53 @@ export const EAR_WORKER = join(VOICE_SRC, "earlybird_worker.py");
 export const EAR_MODEL = join(VOICE_SRC, "model");
 export const EAR_VENV = join(DATA_DIR, "voice", "venv");
 export const EAR_SETUP = "bash packages/daemon/src/voice/setup-venv.sh";
+export const SEDA_WORKER = join(VOICE_SRC, "seda_worker.py");
+export const SEDA_VENV = join(DATA_DIR, "voice-seda", "venv");
+export const SEDA_MODEL = join(DATA_DIR, "voice-seda", "model");
+const SEDA_MODEL_FILES = [
+  "encoder.int8.onnx",
+  "decoder.onnx",
+  "joiner.int8.onnx",
+  "tokens.txt",
+  "lm/rnnlm.int8.onnx",
+  "lm/2gram.fst",
+  "vad/silero_vad.onnx",
+];
 const MODEL_FILES = ["config.json", "tokenizer.json", "earlybird.safetensors"];
 const PY_DEPS = ["torch", "transformers", "numpy", "safetensors"];
+
+/** STT motoru: YAREN_STT_ENGINE=earlybird seçilmedikçe seda (yeni varsayılan). */
+export function sttEngine(): EarEngine {
+  return (process.env.YAREN_STT_ENGINE || "").trim().toLowerCase() === "earlybird" ? "earlybird" : "seda";
+}
+
+/** Seda model dizini: YAREN_SEDA_MODEL → `<veri>/voice-seda/model`. */
+export function sedaModelDir(): string {
+  return process.env.YAREN_SEDA_MODEL || SEDA_MODEL;
+}
+
+/** Seda Python yolu (varlık denetimsiz): YAREN_SEDA_PYTHON → `<veri>/voice-seda/venv/bin/python`. */
+export function sedaPythonPath(): string {
+  return process.env.YAREN_SEDA_PYTHON || join(SEDA_VENV, "bin", "python");
+}
+
+/** Seda Python: YAREN_SEDA_PYTHON veya varsayılan venv; dosya yoksa null. */
+export function sedaPython(): string | null {
+  const p = sedaPythonPath();
+  return existsSync(p) ? p : null;
+}
+
+/** Seda modu: YAREN_SEDA_MODE (fast|balanced|accurate; geçersizse balanced). */
+export function sedaMode(): "fast" | "balanced" | "accurate" {
+  const raw = (process.env.YAREN_SEDA_MODE || "").trim().toLowerCase();
+  return raw === "fast" || raw === "accurate" ? raw : "balanced";
+}
+
+/** Seda thread sayısı: YAREN_SEDA_THREADS (varsayılan 2, en az 1). */
+export function sedaThreads(): number {
+  const n = Math.floor(Number(process.env.YAREN_SEDA_THREADS ?? ""));
+  return Number.isFinite(n) && n >= 1 ? n : 2;
+}
 
 /** Model dizini: YAREN_VOICE_MODEL_DIR (test/override) → repo içi `voice/model`. */
 export function earModelDir(): string {
@@ -250,7 +317,7 @@ function threadsSetting(): number {
   return Math.max(1, Math.floor(Number(process.env.YAREN_VOICE_THREADS || 1)) || 1);
 }
 
-export function earStatus(): EarStatus {
+function earlybirdStatus(): EarStatus {
   const base = { engine: "earlybird" as const, model: "Earlybird-29M" };
   if (!existsSync(EAR_WORKER)) return { ...base, ok: false, reason: "Yerel kulak worker'ı yok (earlybird_worker.py)", hint: EAR_SETUP };
   const md = earModelDir();
@@ -263,6 +330,43 @@ export function earStatus(): EarStatus {
     if (miss.length) return { ...base, ok: false, reason: `Earlybird bağımlılıkları eksik: ${miss.join(", ")}`, hint: EAR_SETUP };
   }
   return { ...base, ok: true, python, warm: warmEarReady() };
+}
+
+function sedaStatus(): EarStatus {
+  const base = { engine: "seda" as const, model: "Seda v0.2", mode: sedaMode() };
+  if (!existsSync(SEDA_WORKER)) return { ...base, ok: false, reason: "Seda worker'ı yok (seda_worker.py)" };
+  const md = sedaModelDir();
+  if (!SEDA_MODEL_FILES.every((f) => existsSync(join(md, f)))) {
+    return {
+      ...base,
+      ok: false,
+      reason: `Seda modeli bulunamadı: ${md}`,
+      hint: "Model dizini: ~/.local/share/yaren-linux-dive/voice-seda/model (YAREN_SEDA_MODEL ile ezilebilir)",
+    };
+  }
+  const python = sedaPython();
+  if (!python) {
+    return {
+      ...base,
+      ok: false,
+      reason: `Seda Python ortamı yok: ${sedaPythonPath()}`,
+      hint: "Seda venv: ~/.local/share/yaren-linux-dive/voice-seda/venv (YAREN_SEDA_PYTHON ile ezilebilir)",
+    };
+  }
+  return { ...base, ok: true, python, warm: warmEarReady() };
+}
+
+export function earStatus(): EarStatus {
+  return sttEngine() === "earlybird" ? earlybirdStatus() : sedaStatus();
+}
+
+/** [ear] logunda açık hata: motor/eksik model sessizce yutulmaz (aynı mesaj tekrarlanmaz). */
+let lastEarUnavailableLog = "";
+export function logEarUnavailable(st: EarStatus): void {
+  const line = `[ear] error engine=${st.engine} reason=${st.reason ?? "bilinmiyor"}${st.hint ? ` hint=${st.hint}` : ""}`;
+  if (line === lastEarUnavailableLog) return;
+  lastEarUnavailableLog = line;
+  console.log(line);
 }
 
 /** Mikrofon komutu: YAREN_VOICE_MIC_CMD → YAREN_MIC_CMD (test) → parec (PipeWire) → arecord (ALSA) → yok. */
@@ -290,10 +394,26 @@ const toWords = (v: unknown): EarWord[] =>
     : [];
 
 /**
- * Tek worker süreci: `earlybird_worker.py` stdout'undaki JSON satırlarını olaylara çevirir.
- * `attach(listener)` o an dinleyen oturuma (veya ısıtıcıya) olayları verir; `backlog` hazır
- * (ready) olayını oturum bağlanana kadar tutar.
+ * Tek worker süreci: `seda_worker.py` veya `earlybird_worker.py` stdout'undaki JSON satırlarını
+ * olaylara çevirir. `attach(listener)` o an dinleyen oturuma (veya ısıtıcıya) olayları verir;
+ * `backlog` hazır (ready) olayını oturum bağlanana kadar tutar.
  */
+type WorkerLaunch = {
+  engine: EarEngine;
+  python: string;
+  modelDir: string;
+  threads: number;
+  mode: string;
+};
+
+function launchFor(st: EarStatus): WorkerLaunch | null {
+  if (!st.ok || !st.python) return null;
+  if (st.engine === "seda") {
+    return { engine: "seda", python: st.python, modelDir: sedaModelDir(), threads: sedaThreads(), mode: sedaMode() };
+  }
+  return { engine: "earlybird", python: st.python, modelDir: earModelDir(), threads: threadsSetting(), mode: "" };
+}
+
 class EarWorkerProc {
   readonly proc: Proc;
   readonly exited: Promise<number>;
@@ -305,8 +425,24 @@ class EarWorkerProc {
   private stderrText = "";
   private stdinEnded = false;
 
-  constructor(python: string, modelDir: string, threads: number) {
-    this.proc = Bun.spawn([python, EAR_WORKER, "--model", modelDir, "--threads", String(threads)], {
+  constructor(launch: WorkerLaunch) {
+    const worker = launch.engine === "seda" ? SEDA_WORKER : EAR_WORKER;
+    const args =
+      launch.engine === "seda"
+        ? [
+            launch.python,
+            worker,
+            "--model",
+            launch.modelDir,
+            "--threads",
+            String(launch.threads),
+            "--mode",
+            launch.mode,
+            "--language",
+            sttLang(),
+          ]
+        : [launch.python, worker, "--model", launch.modelDir, "--threads", String(launch.threads), "--language", sttLang()];
+    this.proc = Bun.spawn(args, {
       stdin: "pipe",
       stdout: "pipe",
       stderr: "pipe",
@@ -414,7 +550,11 @@ class EarWorkerProc {
     void (async () => {
       try {
         for await (const chunk of this.proc.stderr as ReadableStream<Uint8Array>) {
-          if (this.stderrText.length < 4000) this.stderrText += dec.decode(chunk, { stream: true }).slice(0, 2000);
+          const text = dec.decode(chunk, { stream: true });
+          for (const line of text.split(/\r?\n/)) {
+            if (line.trim()) console.log(`[ear] worker-error ${line}`);
+          }
+          if (this.stderrText.length < 4000) this.stderrText += text.slice(0, 2000);
         }
       } catch {}
     })();
@@ -453,17 +593,22 @@ export function warmEarReady(): boolean {
 }
 
 /**
- * Bir sonraki dinleme için worker'ı arka planda ısıt: model yüklemesi bu CPU'da ~20-30 sn sürer.
- * İlk oturum bitince otomatik çağrılır; `YAREN_VOICE_PREWARM=0` kapatır. TTL sonra boşta ölür.
+ * Bir sonraki dinleme için worker'ı arka planda ısıt: Seda yüklemesi bu CPU'da ~12 sn, Earlybird ~20-30 sn.
+ * Daemon açılışında ve ilk oturum bitince otomatik çağrılır; `YAREN_VOICE_PREWARM=0` kapatır.
+ * TTL sonra boşta ölür. Motor yoksa (Seda modeli/python yok) sessizce düşülmez; [ear] loguna yazılır.
  */
 export function prewarmEar(ttlMs = 10 * 60_000): boolean {
   if (process.env.YAREN_VOICE_PREWARM === "0") return false;
   if (warm && !warm.dead) return true;
   const st = earStatus();
-  if (!st.ok || !st.python) return false;
+  const launch = launchFor(st);
+  if (!launch) {
+    logEarUnavailable(st);
+    return false;
+  }
   clearWarmTimer();
   try {
-    const w = new EarWorkerProc(st.python, earModelDir(), threadsSetting());
+    const w = new EarWorkerProc(launch);
     warm = w;
     w.onExit = () => {
       if (warm === w) {
@@ -478,6 +623,7 @@ export function prewarmEar(ttlMs = 10 * 60_000): boolean {
       }
     }, ttlMs);
     (warmTimer as unknown as { unref?: () => void }).unref?.();
+    console.log(`[ear] prewarm engine=${launch.engine}`);
     return true;
   } catch {
     return false;
@@ -505,13 +651,22 @@ export class EarSession {
   private mic: Proc | null = null;
   private ended = false;
   private closing = false;
+  private closeLogged = false;
   private gotPcm = false;
   private loadTimer: ReturnType<typeof setTimeout> | null = null;
   private micTimer: ReturnType<typeof setTimeout> | null = null;
   private resolveDone!: () => void;
   /** Barge-in ölçümü (yalnızca mikrofon akarken ve TTS konuşurken çalışır). */
   private barge = new BargeDetector();
+  private highpass = new HighPassFilter(highPassCutoffHz(), 16000);
   private isTtsSpeaking: () => boolean;
+  /** VAD/dil/güven kapısı ayarları (oturum başında ortamdan okunur). */
+  private vadThreshold = vadRms();
+  private minConfidence = sttMinConfidence();
+  private lang = sttLang();
+  private maxRms = 0;
+  private vadCarry = new Uint8Array(0);
+  private speechSeen = false;
 
   constructor(private onEvent: (e: EarEvent) => void, opts: { isTtsSpeaking?: () => boolean } = {}) {
     this.isTtsSpeaking = opts.isTtsSpeaking ?? (() => false);
@@ -526,6 +681,7 @@ export class EarSession {
   start(): { ok: true } | { ok: false; error: string } {
     const st = earStatus();
     if (!st.ok) {
+      logEarUnavailable(st);
       const error = [st.reason, st.hint].filter(Boolean).join(" — ");
       this.fail(error);
       return { ok: false, error };
@@ -535,11 +691,18 @@ export class EarSession {
       this.fail(error);
       return { ok: false, error };
     }
-    // Sıcak worker varsa al (anında hazır); yoksa yeni süreç başlat.
+    // Sıcak worker varsa al (hazırsa anında; hâlâ yükleniyorsa ready gelene kadar beklenir).
+    // Yoksa yeni süreç başlat.
     let wp = takeWarm();
     if (!wp) {
+      const launch = launchFor(st);
+      if (!launch) {
+        const error = [st.reason, st.hint].filter(Boolean).join(" — ");
+        this.fail(error);
+        return { ok: false, error };
+      }
       try {
-        wp = new EarWorkerProc(st.python!, earModelDir(), threadsSetting());
+        wp = new EarWorkerProc(launch);
       } catch (e) {
         const error = `Kulak başlatılamadı: ${(e as Error).message}`;
         this.fail(error);
@@ -547,7 +710,8 @@ export class EarSession {
       }
     }
     this.wp = wp;
-    audit({ model: "earlybird", action: "ses", command: "canlı dinleme", result: "başladı" });
+    audit({ model: st.engine, action: "ses", command: "canlı dinleme", result: "başladı" });
+    console.log("[ear] start");
 
     // Model zaten yüklü değilse yükleme zaman aşımı (yavaş CPU'da ~30 sn sürebilir)
     if (!wp.readyInfo) {
@@ -584,6 +748,7 @@ export class EarSession {
   cancel(): void {
     if (this.ended) return;
     this.ended = true;
+    this.logClose("stop");
     this.barge.reset();
     this.clearTimers();
     this.killMic();
@@ -594,7 +759,7 @@ export class EarSession {
       wp.endStdin();
       wp.kill();
     }
-    audit({ model: "earlybird", action: "ses", command: "canlı dinleme", result: "iptal (bağlantı koptu)" });
+    audit({ model: sttEngine(), action: "ses", command: "canlı dinleme", result: "iptal (bağlantı koptu)" });
     this.resolveDone();
   }
 
@@ -610,13 +775,43 @@ export class EarSession {
       this.emit(e);
       this.startMic();
     } else if (e.ev === "update") {
+      // Konuşma eşiğinin altındayken halüsinasyon güncellemelerini yayma.
+      if (this.vadThreshold > 0 && !this.speechSeen) return;
+      if (isLikelyForeign(e.text, this.lang)) return;
       this.emit(e);
     } else if (e.ev === "final") {
-      this.emit(e);
-      this.end();
+      this.handleFinal(e);
     } else if (e.ev === "error") {
       this.fail(e.message);
     }
+  }
+
+  /** Final kapısı: VAD (sessizlik) → dil (Türkçe kilidi) → güven eşiği. */
+  private handleFinal(e: Extract<EarEvent, { ev: "final" }>) {
+    const rms = this.sessionRms();
+    const verdict = checkFinal({
+      text: e.text,
+      words: e.words,
+      rms,
+      vadThreshold: this.vadThreshold,
+      minConfidence: this.minConfidence,
+      lang: this.lang,
+    });
+    if (verdict.drop) {
+      if (verdict.reason === "vad") {
+        console.log(`[ear] final suppressed reason=vad rms=${Math.round(rms)} threshold=${this.vadThreshold} text="${e.text}"`);
+      } else if (verdict.reason === "language") {
+        console.log(`[ear] final suppressed reason=language lang=${this.lang} text="${e.text}"`);
+      } else {
+        const conf = verdict.confidence === null ? "yok" : verdict.confidence.toFixed(3);
+        console.log(`[ear] final suppressed reason=confidence conf=${conf} threshold=${this.minConfidence} text="${e.text}"`);
+      }
+      this.emit({ ...e, text: "", words: [], guess: [] });
+      this.end();
+      return;
+    }
+    this.emit(e);
+    this.end();
   }
 
   private emit(e: EarEvent) {
@@ -626,9 +821,21 @@ export class EarSession {
     } catch {}
   }
 
+  private logClose(reason: string) {
+    if (this.closeLogged) return;
+    this.closeLogged = true;
+    console.log(`[ear] close reason=${reason}`);
+  }
+
   private fail(message: string) {
     if (this.ended) return;
     this.ended = true;
+    const reason = message.startsWith("Kulak kapandı")
+      ? "worker-exit"
+      : message.includes("zaman aşımı") || message.includes("final vermeden kapandı") || message.includes("veri akışı yok")
+        ? "timeout"
+        : "error";
+    this.logClose(reason);
     this.barge.reset();
     this.clearTimers();
     this.emit({ ev: "error", message });
@@ -640,7 +847,7 @@ export class EarSession {
       wp.endStdin();
       wp.kill();
     }
-    audit({ model: "earlybird", action: "ses", command: "canlı dinleme", result: `hata: ${message}` });
+    audit({ model: sttEngine(), action: "ses", command: "canlı dinleme", result: `hata: ${message}` });
     this.resolveDone();
   }
 
@@ -665,6 +872,7 @@ export class EarSession {
   private end() {
     if (this.ended) return;
     this.ended = true;
+    this.logClose(this.closing ? "stop" : "final");
     this.barge.reset();
     this.clearTimers();
     this.killMic();
@@ -677,7 +885,7 @@ export class EarSession {
       const t = setTimeout(() => wp.kill(), 1500);
       (t as unknown as { unref?: () => void }).unref?.();
     }
-    audit({ model: "earlybird", action: "ses", command: "canlı dinleme", result: "bitti" });
+    audit({ model: sttEngine(), action: "ses", command: "canlı dinleme", result: "bitti" });
     this.resolveDone();
     // Sonraki basış anında hazır olsun (model yüklemesi yavaş): arka planda yeni worker ısıt.
     if (process.env.YAREN_VOICE_PREWARM !== "0") {
@@ -703,16 +911,60 @@ export class EarSession {
     }
     this.mic = mic;
     this.gotPcm = false;
+    this.maxRms = 0;
+    this.vadCarry = new Uint8Array(0);
+    this.speechSeen = false;
     this.micTimer = setTimeout(() => {
       if (!this.gotPcm && !this.ended) this.fail("Mikrofon bulunamadı: veri akışı yok");
     }, 2500);
     void this.pipeMic(mic);
   }
 
+  /** Mikrofon PCM'ini (s16le bayt) filtrele; filtre kapalıysa aynen döndür. */
+  private filterPcm(chunk: Uint8Array): Uint8Array {
+    if (!this.highpass.enabled || chunk.length < 2) return chunk;
+    const n = Math.floor(chunk.length / 2);
+    const src = new DataView(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+    const samples = new Int16Array(n);
+    for (let i = 0; i < n; i++) samples[i] = src.getInt16(i * 2, true);
+    const filtered = this.highpass.process(samples);
+    const bytes = new Uint8Array(n * 2 + (chunk.length % 2));
+    const dst = new DataView(bytes.buffer);
+    for (let i = 0; i < n; i++) dst.setInt16(i * 2, filtered[i], true);
+    if (chunk.length % 2) bytes[bytes.length - 1] = chunk[chunk.length - 1];
+    return bytes;
+  }
+
+  /** Filtrelenmiş PCM'den 30 ms'lik pencerelerin en yüksek RMS'ini izle (VAD). */
+  private updateVad(pcm: Uint8Array) {
+    if (this.vadThreshold <= 0) {
+      this.speechSeen = true;
+      return;
+    }
+    const buf = this.vadCarry.length ? new Uint8Array(this.vadCarry.length + pcm.length) : pcm;
+    if (this.vadCarry.length) {
+      buf.set(this.vadCarry, 0);
+      buf.set(pcm, this.vadCarry.length);
+    }
+    let off = 0;
+    while (buf.length - off >= PCM_WINDOW_BYTES) {
+      const rms = pcmRmsS16le(buf.subarray(off, off + PCM_WINDOW_BYTES));
+      if (rms > this.maxRms) this.maxRms = rms;
+      if (this.maxRms >= this.vadThreshold) this.speechSeen = true;
+      off += PCM_WINDOW_BYTES;
+    }
+    this.vadCarry = buf.slice(off);
+  }
+
+  /** Oturum boyunca filtrelenmiş sinyalin en yüksek RMS'i (artık bayt dahil). */
+  private sessionRms(): number {
+    let rms = this.maxRms;
+    if (this.vadCarry.length >= 2) rms = Math.max(rms, pcmRmsS16le(this.vadCarry));
+    return rms;
+  }
+
   /** Mikrofon PCM'i → worker stdin (16 kHz mono s16le; 80 ms'lik dilimler worker tarafında bölünür). */
   private async pipeMic(mic: Proc) {
-    // 16 kHz mono s16le: 30 ms = 480 örnek = 960 bayt
-    const WINDOW_BYTES = (16000 * BARGE_WINDOW_MS) / 1000 * 2;
     let carry = new Uint8Array(0);
     try {
       for await (const chunk of mic.stdout as ReadableStream<Uint8Array>) {
@@ -724,22 +976,25 @@ export class EarSession {
             this.micTimer = null;
           }
         }
-        // Barge-in: PCM'i 30 ms pencerelere böl, RMS ölç. Worker'a giden veri değişmez.
+        // High-pass: worker'a ve barge-in/VAD RMS'ine giden sinyal filtrelenmiş olur.
+        const pcm = this.filterPcm(chunk);
+        this.updateVad(pcm);
+        // Barge-in: PCM'i 30 ms pencerelere böl, RMS ölç. Worker'a da aynı filtrelenmiş PCM gider.
         const now = Date.now();
         const speaking = this.isTtsSpeaking();
         this.barge.setTtsSpeaking(speaking, now);
         if (speaking) {
-          const buf = carry.length ? new Uint8Array(carry.length + chunk.length) : chunk;
+          const buf = carry.length ? new Uint8Array(carry.length + pcm.length) : pcm;
           if (carry.length) {
             buf.set(carry, 0);
-            buf.set(chunk, carry.length);
+            buf.set(pcm, carry.length);
           }
           let off = 0;
           let w = 0;
-          while (buf.length - off >= WINDOW_BYTES) {
-            const rms = pcmRmsS16le(buf.subarray(off, off + WINDOW_BYTES));
+          while (buf.length - off >= PCM_WINDOW_BYTES) {
+            const rms = pcmRmsS16le(buf.subarray(off, off + PCM_WINDOW_BYTES));
             if (this.barge.pushWindow(rms, now + w * BARGE_WINDOW_MS)) this.emit({ ev: "barge" });
-            off += WINDOW_BYTES;
+            off += PCM_WINDOW_BYTES;
             w++;
           }
           carry = buf.slice(off);
@@ -749,7 +1004,7 @@ export class EarSession {
         const sink = this.wp?.stdin;
         if (!sink) break;
         try {
-          const r = sink.write(chunk);
+          const r = sink.write(pcm);
           if (r && typeof (r as Promise<unknown>).then === "function") await (r as Promise<unknown>);
         } catch {
           break;

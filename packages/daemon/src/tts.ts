@@ -37,6 +37,13 @@ export type TtsStatus = {
 
 export type SpeakResult = { ok: true; id: number; sentences: number; muted?: boolean } | { ok: false; error: string };
 
+export type TtsEchoState = {
+  speaking: boolean;
+  startedAt: number | null;
+  endedAt: number | null;
+  lastText: string | null;
+};
+
 export type PiperTtsOptions = {
   model?: string;
   outFile?: string;
@@ -112,6 +119,9 @@ export class PiperTts {
   private active: { kill: () => void } | null = null;
   private muted = false;
   private emit: TtsEmitter | null;
+  private lastText: string | null = null;
+  private startedAt: number | null = null;
+  private endedAt: number | null = null;
 
   constructor(private opts: PiperTtsOptions = {}) {
     this.emit = opts.emit ?? null;
@@ -136,6 +146,15 @@ export class PiperTts {
 
   isSpeaking() {
     return this.activeId !== null;
+  }
+
+  getEchoState(): TtsEchoState {
+    return {
+      speaking: this.isSpeaking(),
+      startedAt: this.startedAt,
+      endedAt: this.endedAt,
+      lastText: this.lastText,
+    };
   }
 
   modelPath(): string {
@@ -183,8 +202,10 @@ export class PiperTts {
   }
 
   private fail(id: number | null, message: string) {
+    const was = this.activeId !== null;
     this.active = null;
     this.activeId = null;
+    if (was) this.endedAt = Date.now();
     console.error(`[tts] ${message}`);
     this.emit?.("tts:error", { id, message });
   }
@@ -202,6 +223,7 @@ export class PiperTts {
     const a = this.active;
     this.active = null;
     this.activeId = null;
+    this.endedAt = Date.now();
     if (a) {
       try {
         a.kill();
@@ -240,6 +262,9 @@ export class PiperTts {
     this.cancel("yeni cevap"); // eski ses iptal — üst üste bindirme yok
     const id = ++this.seq;
     const gen = ++this.generation;
+    this.lastText = text;
+    this.startedAt = Date.now();
+    this.endedAt = null;
     this.activeId = id;
     this.emit?.("tts:start", { id, sentences: sentences.length });
     void this.run(id, gen, sentences).catch((e) => this.fail(id, String((e as Error)?.message ?? e)));
@@ -310,7 +335,10 @@ export class PiperTts {
     }
     this.active = null;
     this.activeId = null;
-    if (gen === this.generation) this.emit?.("tts:done", { id, sentences: sentences.length });
+    if (gen === this.generation) {
+      this.endedAt = Date.now();
+      this.emit?.("tts:done", { id, sentences: sentences.length });
+    }
   }
 }
 
@@ -320,5 +348,6 @@ export const tts = new PiperTts();
 export const ttsStatus = (): TtsStatus => tts.status();
 export const speakTts = (text: string): SpeakResult => tts.speak(text);
 export const cancelTts = (reason?: string) => tts.cancel(reason);
+export const getEchoState = (): TtsEchoState => tts.getEchoState();
 export const setTtsEmitter = (e: TtsEmitter | null) => tts.setEmitter(e);
 export const setTtsMuted = (m: boolean) => tts.setMuted(m);

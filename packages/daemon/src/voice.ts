@@ -3,6 +3,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { DATA_DIR } from "./config";
 import { run } from "./desktop";
+import { sttLang } from "./stt-guard";
 
 /**
  * Sesli komut — %100 yerel (whisper.cpp). Ses bu makineden çıkmaz.
@@ -56,7 +57,7 @@ export async function transcribe(audio: Uint8Array, mime: string): Promise<{ ok:
     writeFileSync(src, audio);
     const conv = await run(["ffmpeg", "-v", "error", "-y", "-i", src, "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", wav], { timeoutMs: 20_000 });
     if (conv.code !== 0) return { ok: false, error: `Ses çözülemedi: ${conv.stderr.slice(0, 200)}` };
-    const r = await run([bin!, "-m", model!, "-l", "tr", "-nt", "-np", "-f", wav], { timeoutMs: 60_000 });
+    const r = await run([bin!, "-m", model!, "-l", sttLang(), "-nt", "-np", "-f", wav], { timeoutMs: 60_000 });
     if (r.code !== 0) return { ok: false, error: `whisper hata (${r.code}): ${r.stderr.slice(0, 200)}` };
     const text = r.stdout
       .split("\n")
@@ -71,7 +72,7 @@ export async function transcribe(audio: Uint8Array, mime: string): Promise<{ ok:
   }
 }
 
-/** "Yaren, şunu aç" → "şunu aç" (uyandırma kelimesi atılır). */
+/** "Yaren, şunu aç" / "yaran şunu aç" → "şunu aç" (uyandırma kelimesi yalnızca cümle başında atılır). */
 export function stripWakeWord(t: string) {
-  return t.replace(/^\s*(hey\s+)?yaren[\s,.:!-]*/i, "").trim();
+  return t.replace(/^\s*(hey\s+)?(?:yaren|yaran)[\s,.:!-]*/i, "").trim();
 }

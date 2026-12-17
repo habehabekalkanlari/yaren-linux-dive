@@ -72,6 +72,8 @@ describe("Sesli komut — yerel, uydurma yok", () => {
     expect(stripWakeWord("Yaren, Firefox'u aç")).toBe("Firefox'u aç");
     expect(stripWakeWord("hey yaren terminali aç")).toBe("terminali aç");
     expect(stripWakeWord("dosyayı kaydet")).toBe("dosyayı kaydet");
+    expect(stripWakeWord("yaran terminali aç")).toBe("terminali aç");
+    expect(stripWakeWord("merhaba yaran terminali aç")).toBe("merhaba yaran terminali aç");
   });
 
   test("whisper yoksa açıkça söyler, metin üretmez", async () => {

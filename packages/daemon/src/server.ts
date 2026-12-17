@@ -26,7 +26,7 @@ import { Proposals } from "./proposals";
 import { MultiRuns } from "./multirun";
 import { Scheduler } from "./scheduler";
 import { stripWakeWord, transcribe, voiceStatus } from "./voice";
-import { earStatus, EarSession, prewarmEar, stopEar } from "./voice-ear";
+import { earStatus, EarSession, logEarUnavailable, prewarmEar, stopEar } from "./voice-ear";
 import { pty } from "./pty-manager";
 import { SnapFeature } from "./snap";
 import { MemoryStore, NOTE_SCOPES, TASK_STATES, memoryPath, type NoteScope, type TaskState } from "./memory";
@@ -41,7 +41,8 @@ import {
 } from "./onboarding";
 import { SPEC_TIMING, predictSpeculativeIntent, preparePlan, speculativePrewarmEnabled } from "./speculation";
 import { classifyConfirmationReply } from "./safety";
-import { cancelTts, setTtsEmitter, speakTts, tts, ttsStatus } from "./tts";
+import { cancelTts, getEchoState, setTtsEmitter, speakTts, tts, ttsStatus } from "./tts";
+import { DEFAULT_ECHO_GRACE_MS, shouldDropTranscript } from "./echo-guard";
 
 const VERSION = "0.1.0";
 const db = openDb();
@@ -519,21 +520,50 @@ on("POST", "/voice/ear/stop", () => {
 on("POST", "/voice/ear/stream", () => {
   if (earSess?.active) return bad("Zaten dinliyorum — önce bitir", 409);
   const st = earStatus();
-  if (!st.ok) return bad([st.reason, st.hint].filter(Boolean).join(" — "), 503);
+  if (!st.ok) {
+    logEarUnavailable(st);
+    return bad([st.reason, st.hint].filter(Boolean).join(" — "), 503);
+  }
   let sess: EarSession | null = null;
+  let bargeAt: number | null = null;
   return sse(
     async (emit) => {
       sess = new EarSession(
         (e) => {
         if (e.ev === "barge") {
           // Kullanıcı TTS konuşurken sesli kesiyor: sadece konuşuyorsa durdur.
+          console.log("[ear] barge");
+          bargeAt = Date.now();
           if (tts.isSpeaking()) cancelTts("barge-in");
         } else if (e.ev === "update") {
           const text = stripWakeWord(e.text);
+          console.log(`[ear] update text="${text}"`);
           emit("update", { t: e.t, text, raw: e.text, words: e.words, guess: e.guess });
           if (text.trim()) setPresence("voice");
         } else if (e.ev === "final") {
           const text = stripWakeWord(e.text);
+          console.log(`[ear] final text="${text}"`);
+          if (text.trim() && process.env.YAREN_ECHO_GUARD !== "0") {
+            const state = getEchoState();
+            const rawGrace = Number(process.env.YAREN_ECHO_GRACE_MS);
+            const graceMs = Number.isFinite(rawGrace) && rawGrace >= 0 ? rawGrace : DEFAULT_ECHO_GRACE_MS;
+            const verdict = shouldDropTranscript(
+              {
+                now: Date.now(),
+                transcript: text,
+                ttsSpeaking: state.speaking,
+                ttsStartedAt: state.startedAt,
+                ttsEndedAt: state.endedAt,
+                bargeAt,
+                lastTtsText: state.lastText,
+              },
+              graceMs,
+            );
+            if (verdict.drop) {
+              console.log(`[echo-guard] drop reason=${verdict.reason} text=${text}`);
+              return;
+            }
+          }
           emit("final", { t: e.t, text, raw: e.text, words: e.words, guess: e.guess });
           setPresence("idle");
           if (text.trim()) sayOut(text);
@@ -543,7 +573,10 @@ on("POST", "/voice/ear/stream", () => {
           sayOut(e.message || "olmadı abi, bak");
         } else {
           emit(e.ev, e);
-          if (e.ev === "ready") setPresence("listen");
+          if (e.ev === "ready") {
+            console.log("[ear] ready");
+            setPresence("listen");
+          }
         }
         },
         { isTtsSpeaking: () => tts.isSpeaking() },
@@ -992,6 +1025,8 @@ export function start(port = PORT) {
   });
   if (process.env.YAREN_SCHEDULER !== "0") scheduler.run();
   if (process.env.YAREN_BRIEFING !== "0") briefing.start();
+  // Kulak modelini arka planda ısıt (Seda ~12 sn): ilk oturum hazır worker'ı kullanır.
+  if (process.env.YAREN_VOICE_PREWARM !== "0") prewarmEar();
   void startWindowWatcher(); // context-sniffer pencere watcher'ı (KWin betiği + journal) — arka planda ısınır
   console.log(`[daemon] yaren-linux-dive ${VERSION} → http://${HOST}:${server.port}  (veri: ${DATA_DIR})`);
   audit({ model: null, action: "daemon", command: "başlat", result: `pid ${process.pid}` });

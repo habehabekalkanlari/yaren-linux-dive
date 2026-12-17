@@ -78,6 +78,45 @@ function readProviderConfig(): { ok: true; text: string } | { ok: false } {
   }
 }
 
+const SEDA_MODEL_FILES = [
+  "encoder.int8.onnx",
+  "decoder.onnx",
+  "joiner.int8.onnx",
+  "tokens.txt",
+  "lm/rnnlm.int8.onnx",
+  "lm/2gram.fst",
+  "vad/silero_vad.onnx",
+];
+
+/** STT motoru satırı: yerel model/python varlığını denetler (motor env ile seçilir). */
+function sttDoctor(): { ok: boolean; line: string } {
+  const rawEngine = (process.env.YAREN_STT_ENGINE || "seda").trim().toLowerCase();
+  const engine = rawEngine === "earlybird" ? "earlybird" : "seda";
+  if (engine === "seda") {
+    const rawMode = (process.env.YAREN_SEDA_MODE || "balanced").trim().toLowerCase();
+    const mode = rawMode === "fast" || rawMode === "accurate" ? rawMode : "balanced";
+    const model = process.env.YAREN_SEDA_MODEL || join(DATA_DIR, "voice-seda", "model");
+    const python = process.env.YAREN_SEDA_PYTHON || join(DATA_DIR, "voice-seda", "venv", "bin", "python");
+    if (!SEDA_MODEL_FILES.every((f) => existsSync(join(model, f)))) {
+      return { ok: false, line: `❌ STT: seda modeli bulunamadı: ${model}` };
+    }
+    if (!existsSync(python)) {
+      return { ok: false, line: `❌ STT: seda python bulunamadı: ${python}` };
+    }
+    return { ok: true, line: `✅ STT: seda / ${mode} / model yolu var` };
+  }
+  const modelDir = process.env.YAREN_VOICE_MODEL_DIR || join(import.meta.dir, "voice", "model");
+  const python = process.env.YAREN_VOICE_PYTHON || join(DATA_DIR, "voice", "venv", "bin", "python3");
+  const files = ["config.json", "tokenizer.json", "earlybird.safetensors"];
+  if (!files.every((f) => existsSync(join(modelDir, f)))) {
+    return { ok: false, line: `❌ STT: earlybird modeli bulunamadı: ${modelDir}` };
+  }
+  if (!existsSync(python)) {
+    return { ok: false, line: `❌ STT: earlybird python bulunamadı: ${python}` };
+  }
+  return { ok: true, line: "✅ STT: earlybird / model yolu var" };
+}
+
 async function main() {
   const lines: string[] = ["Yaren Linux Dive — doctor"];
   let failed = false;
@@ -101,6 +140,11 @@ async function main() {
     lines.push("❌ TTS: /tts/status cevap vermiyor");
     failed = true;
   }
+
+  // 2b) STT motoru (Seda varsayılan / Earlybird)
+  const stt = sttDoctor();
+  lines.push(stt.line);
+  if (!stt.ok) failed = true;
 
   // 3) Sağlayıcı yapılandırması
   const cfg = readProviderConfig();

@@ -278,3 +278,122 @@ describe("Piper TTS — iptal, sessizlik ve daemon API", () => {
     }
   }, 30_000);
 });
+
+describe("Piper TTS — bilingual yönlendirme (TR Piper / EN Chotu)", () => {
+  let dir: string;
+  let piper: string;
+  let player: string;
+  let log: string;
+  let model: string;
+
+  const makeTts = (opts: {
+    model?: string;
+    englishSynth?: (text: string) => Promise<Buffer>;
+    emit?: (ev: string, d: unknown) => void;
+  }) =>
+    new PiperTts({
+      model: opts.model ?? model,
+      outFile: join(dir, "yaren.wav"),
+      piperBin: piper,
+      player,
+      pauseMs: 10,
+      emit: opts.emit ?? null,
+      env: { ...process.env, FAKE_LOG: log, FAKE_PLAY_SLEEP: "0.02" },
+      ...(opts.englishSynth ? { englishSynth: opts.englishSynth } : {}),
+    });
+
+  const readLines = (): Line[] =>
+    existsSync(log)
+      ? readFileSync(log, "utf8")
+          .split("\n")
+          .filter(Boolean)
+          .map((l) => {
+            const [kind, ts, ...rest] = l.split(":");
+            return { kind, ts: Number(ts), text: rest.join(":") };
+          })
+      : [];
+
+  beforeAll(() => {
+    dir = mkdtempSync(join(tmpdir(), "yaren-tts-bilingual-"));
+    piper = join(dir, "fake-piper-tts");
+    player = join(dir, "fake-player");
+    log = join(dir, "calls.log");
+    model = join(dir, "tr_TR-dfki-medium.onnx");
+    writeFileSync(piper, FAKE_PIPER);
+    writeFileSync(player, FAKE_PLAYER);
+    writeFileSync(model, "dummy-model");
+    chmodSync(piper, 0o755);
+    chmodSync(player, 0o755);
+  });
+
+  afterAll(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  test("İngilizce cümle Chotu yolunu seçer, piper çağrılmaz", async () => {
+    writeFileSync(log, "");
+    const synthCalls: string[] = [];
+    const events: { ev: string; data: any }[] = [];
+    const t = makeTts({
+      englishSynth: async (text) => {
+        synthCalls.push(text);
+        return Buffer.from(`EN:${text}\n`);
+      },
+      emit: (ev, data) => events.push({ ev, data }),
+    });
+    const r = t.speak("Hello world");
+    expect(r.ok).toBe(true);
+    await waitFor(() => events.some((e) => e.ev === "tts:done"));
+    expect(synthCalls).toEqual(["Hello world"]);
+    const ls = readLines();
+    expect(ls.some((l) => l.kind === "synth")).toBe(false);
+    expect(ls.some((l) => l.kind === "play" && l.text === "EN:Hello world")).toBe(true);
+  });
+
+  test("Karışık metin her cümleyi doğru yola gönderir", async () => {
+    writeFileSync(log, "");
+    const synthCalls: string[] = [];
+    const events: { ev: string; data: any }[] = [];
+    const t = makeTts({
+      englishSynth: async (text) => {
+        synthCalls.push(text);
+        return Buffer.from(`EN:${text}\n`);
+      },
+      emit: (ev, data) => events.push({ ev, data }),
+    });
+    const r = t.speak("Merhaba abi. Hello world.");
+    expect(r.ok).toBe(true);
+    await waitFor(() => events.some((e) => e.ev === "tts:done"));
+    expect(synthCalls).toEqual(["Hello world."]);
+    const ls = readLines();
+    expect(ls.some((l) => l.kind === "synth" && l.text === "Merhaba abi.")).toBe(true);
+    expect(ls.some((l) => l.kind === "synth" && l.text === "Hello world.")).toBe(false);
+    expect(ls.some((l) => l.kind === "play" && l.text === "EN:Hello world.")).toBe(true);
+    const trPlay = ls.findIndex((l) => l.kind === "play" && l.text === "Merhaba abi.");
+    const enPlay = ls.findIndex((l) => l.kind === "play" && l.text === "EN:Hello world.");
+    expect(trPlay).toBeGreaterThanOrEqual(0);
+    expect(enPlay).toBeGreaterThan(trPlay);
+  });
+
+  test("Piper modeli yokken İngilizce metin yine okunur", async () => {
+    writeFileSync(log, "");
+    const synthCalls: string[] = [];
+    const events: { ev: string; data: any }[] = [];
+    const t = makeTts({
+      model: join(dir, "yok.onnx"),
+      englishSynth: async (text) => {
+        synthCalls.push(text);
+        return Buffer.from(`EN:${text}\n`);
+      },
+      emit: (ev, data) => events.push({ ev, data }),
+    });
+    const r = t.speak("Hello world");
+    expect(r.ok).toBe(true);
+    await waitFor(() => events.some((e) => e.ev === "tts:done"));
+    expect(synthCalls).toEqual(["Hello world"]);
+    expect(events.some((e) => e.ev === "tts:error")).toBe(false);
+    const ls = readLines();
+    expect(ls.some((l) => l.kind === "synth")).toBe(false);
+    expect(ls.some((l) => l.kind === "play" && l.text === "EN:Hello world")).toBe(true);
+  });
+});

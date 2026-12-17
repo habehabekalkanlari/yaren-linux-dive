@@ -8,9 +8,11 @@
  *  - Yeni cevap gelince önceki kuyruk + çalan ses iptal edilir (üst üste bindirme yok).
  *  - Model veya piper-tts yoksa açık hata döner/olay yayınlar; eSpeak'e DÜŞÜLMEZ.
  */
-import { existsSync, statSync } from "node:fs";
+import { existsSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { detectLanguage } from "../../tts/language.ts";
+import { isChotuAvailable, speakEnglish } from "../../tts/chotu.ts";
 
 export const PIPER_DEFAULT_MODEL = join(homedir(), ".local/share/piper-voices/tr_TR-dfki-medium.onnx");
 /** Dedicated venv (protobuf pinned); the system "piper-tts" is not used. */
@@ -43,6 +45,7 @@ export type PiperTtsOptions = {
   pauseMs?: number;
   emit?: TtsEmitter | null;
   env?: Record<string, string | undefined>;
+  englishSynth?: (text: string) => Promise<Buffer>;
 };
 
 /** Konuşmaya uygun olmayan biçimleri temizle (kod blokları okunmaz; satır sonları cümle sınırı kalır). */
@@ -186,6 +189,12 @@ export class PiperTts {
     this.emit?.("tts:error", { id, message });
   }
 
+  /** İngilizce cümle için WAV üret: test kancası varsa o, yoksa Chotu (yerel). */
+  private async englishWav(text: string): Promise<Buffer> {
+    if (this.opts.englishSynth) return this.opts.englishSynth(text);
+    return Buffer.from(await speakEnglish(text, "af_heart"));
+  }
+
   /** Çalan/kuyruktaki sesi iptal et (süreçleri öldür; yeni cevap gelince çağrılır). */
   cancel(reason = "iptal") {
     const was = this.activeId !== null;
@@ -207,13 +216,27 @@ export class PiperTts {
    */
   speak(text: string): SpeakResult {
     if (this.muted) return { ok: true, id: 0, sentences: 0, muted: true };
-    const st = this.status();
-    if (!st.ok) {
-      this.fail(null, st.error ?? "Piper hazır değil");
-      return { ok: false, error: st.error ?? "Piper hazır değil" };
-    }
     const sentences = splitSentences(stripForSpeech(text));
     if (!sentences.length) return { ok: false, error: "Metin boş" };
+    const hasTr = sentences.some((s) => detectLanguage(s) !== "en");
+    const hasEn = sentences.some((s) => detectLanguage(s) === "en");
+    if (hasTr) {
+      const st = this.status();
+      if (!st.ok) {
+        this.fail(null, st.error ?? "Piper hazır değil");
+        return { ok: false, error: st.error ?? "Piper hazır değil" };
+      }
+    }
+    if (hasEn && !this.opts.englishSynth && !isChotuAvailable()) {
+      const msg = "Chotu ses modeli bulunamadı (eSpeak'e düşülmez)";
+      this.fail(null, msg);
+      return { ok: false, error: msg };
+    }
+    if (!this.player()) {
+      const msg = "Ses oynatıcı bulunamadı (paplay/pw-play/aplay)";
+      this.fail(null, msg);
+      return { ok: false, error: msg };
+    }
     this.cancel("yeni cevap"); // eski ses iptal — üst üste bindirme yok
     const id = ++this.seq;
     const gen = ++this.generation;
@@ -225,35 +248,53 @@ export class PiperTts {
 
   private async run(id: number, gen: number, sentences: string[]) {
     const st = this.status();
-    const bin = st.binary!;
-    const player = st.player!;
+    const bin = st.binary ?? "";
+    const player = this.player()!;
     const model = st.model;
     const out = st.output;
     const childEnv = Object.fromEntries(Object.entries(this.env()).filter(([, v]) => typeof v === "string")) as Record<string, string>;
     for (let i = 0; i < sentences.length; i++) {
       if (gen !== this.generation) return;
-      // 1) Sentez: piper-tts --model <model> --output_file <out>; metin stdin'den
-      const synth = Bun.spawn([bin, "--model", model, "--output_file", out], {
-        stdin: "pipe",
-        stdout: "ignore",
-        stderr: "pipe",
-        env: childEnv,
-      });
-      this.active = { kill: () => { try { synth.kill("SIGKILL"); } catch {} } };
-      try {
-        synth.stdin.write(sentences[i] + "\n");
-        synth.stdin.end();
-      } catch {}
-      const code = await synth.exited;
-      if (gen !== this.generation) return;
-      let size = 0;
-      try {
-        size = existsSync(out) ? statSync(out).size : 0;
-      } catch {}
-      if (code !== 0 || size < 100) {
-        const err = await new Response(synth.stderr as ReadableStream<Uint8Array>).text().catch(() => "");
-        this.fail(id, `piper-tts hatası (kod ${code}): ${err.trim().slice(0, 300) || "çıktı yok"}`);
-        return;
+      // 1) Sentez: İngilizce -> Chotu WAV, Türkçe -> piper-tts; çıktı aynı <out> dosyası
+      if (detectLanguage(sentences[i]) === "en") {
+        let wav: Buffer;
+        try {
+          wav = await this.englishWav(sentences[i]);
+        } catch (e) {
+          if (gen !== this.generation) return;
+          this.fail(id, String((e as Error)?.message ?? e));
+          return;
+        }
+        if (gen !== this.generation) return;
+        try {
+          writeFileSync(out, wav);
+        } catch (e) {
+          this.fail(id, `Chotu ses dosyası yazılamadı: ${String((e as Error)?.message ?? e)}`);
+          return;
+        }
+      } else {
+        const synth = Bun.spawn([bin, "--model", model, "--output_file", out], {
+          stdin: "pipe",
+          stdout: "ignore",
+          stderr: "pipe",
+          env: childEnv,
+        });
+        this.active = { kill: () => { try { synth.kill("SIGKILL"); } catch {} } };
+        try {
+          synth.stdin.write(sentences[i] + "\n");
+          synth.stdin.end();
+        } catch {}
+        const code = await synth.exited;
+        if (gen !== this.generation) return;
+        let size = 0;
+        try {
+          size = existsSync(out) ? statSync(out).size : 0;
+        } catch {}
+        if (code !== 0 || size < 100) {
+          const err = await new Response(synth.stderr as ReadableStream<Uint8Array>).text().catch(() => "");
+          this.fail(id, `piper-tts hatası (kod ${code}): ${err.trim().slice(0, 300) || "çıktı yok"}`);
+          return;
+        }
       }
       // 2) Oynat: tek kuyruk — önceki cümle bitmeden sonraki başlamaz
       this.emit?.("tts:sentence", { id, index: i, total: sentences.length });

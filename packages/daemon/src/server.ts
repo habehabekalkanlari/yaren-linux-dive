@@ -25,7 +25,7 @@ import { Sessions } from "./sessions";
 import { Proposals } from "./proposals";
 import { MultiRuns } from "./multirun";
 import { Scheduler } from "./scheduler";
-import { stripWakeWord, transcribe, voiceStatus } from "./voice";
+import { matchAndRunSkill, stripWakeWord, transcribe, voiceStatus } from "./voice";
 import { earStatus, EarSession, logEarUnavailable, prewarmEar, stopEar } from "./voice-ear";
 import { pty } from "./pty-manager";
 import { SnapFeature } from "./snap";
@@ -116,6 +116,40 @@ const briefing = new BriefingService(
   },
   { statePath: join(DATA_DIR, "briefing.json"), broadcast },
 );
+
+/**
+ * Sesli final metni bir skill'e uyuyorsa: açıksa çalıştır, spoken'ı seslendir, metni sohbete düşür.
+ * Kapalıysa sessiz hata yok: log bas ve normal akış aynen devam etsin.
+ */
+async function handleVoiceSkill(text: string) {
+  const m = await matchAndRunSkill(text);
+  if (!m.matched) {
+    sayOut(text);
+    return;
+  }
+  if (!m.enabled) {
+    console.log(`[skill] matched=${m.skillId} enabled=false`);
+    sayOut(text);
+    return;
+  }
+  if ("error" in m) {
+    console.log(`[skill] matched=${m.skillId} error=${m.error}`);
+    sayOut(m.error);
+    return;
+  }
+  console.log(`[skill] matched=${m.skillId} enabled=true`);
+  sayOut(m.result.spoken?.trim() || m.result.text);
+  try {
+    const s = await sessions.create({ title: `🎙 ${text}`.slice(0, 80) });
+    sessions.addMessage(s.id, "user", text, { origin: "voice" });
+    sessions.addMessage(s.id, "assistant", m.result.text, { skill: m.skillId });
+    sessions.touch(s.id);
+    sessions.changed();
+    broadcast("chat:done", { session: s.id, reason: "skill", skill: m.skillId });
+  } catch (e) {
+    console.log(`[skill] chat error=${(e as Error).message}`);
+  }
+}
 
 /**
  * Arka planda sohbet başlat (zamanlanmış görev, sesli komut). /chat/stream ile aynı yol:
@@ -566,7 +600,7 @@ on("POST", "/voice/ear/stream", () => {
           }
           emit("final", { t: e.t, text, raw: e.text, words: e.words, guess: e.guess });
           setPresence("idle");
-          if (text.trim()) sayOut(text);
+          if (text.trim()) void handleVoiceSkill(text);
         } else if (e.ev === "error") {
           emit("error", { message: e.message });
           setPresence("idle");

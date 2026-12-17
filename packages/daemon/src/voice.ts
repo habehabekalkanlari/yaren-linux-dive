@@ -4,6 +4,9 @@ import { join } from "node:path";
 import { DATA_DIR } from "./config";
 import { run } from "./desktop";
 import { sttLang } from "./stt-guard";
+import { isSkillEnabled, matchSkill, runSkill } from "./skills/registry";
+import "./skills/briefing";
+import type { SkillResult } from "./skills/types";
 
 /**
  * Sesli komut — %100 yerel (whisper.cpp). Ses bu makineden çıkmaz.
@@ -75,4 +78,33 @@ export async function transcribe(audio: Uint8Array, mime: string): Promise<{ ok:
 /** "Yaren, şunu aç" / "yaran şunu aç" → "şunu aç" (uyandırma kelimesi yalnızca cümle başında atılır). */
 export function stripWakeWord(t: string) {
   return t.replace(/^\s*(hey\s+)?(?:yaren|yaran)[\s,.:!-]*/i, "").trim();
+}
+
+export type VoiceSkillOutcome =
+  | { matched: false }
+  | { matched: true; enabled: false; skillId: string }
+  | { matched: true; enabled: true; skillId: string; result: SkillResult }
+  | { matched: true; enabled: true; skillId: string; error: string };
+
+/**
+ * Sesli final metnini skill'e eşler ve izin kapısından geçirerek çalıştırır.
+ * Kapalı skill'de run çağrılmaz; çağıran normal akışa devam eder.
+ */
+export async function matchAndRunSkill(
+  text: string,
+  opts: { now?: Date; fetch?: typeof fetch; approved?: boolean } = {},
+): Promise<VoiceSkillOutcome> {
+  const skill = matchSkill(text);
+  if (!skill) return { matched: false };
+  if (!isSkillEnabled(skill)) return { matched: true, enabled: false, skillId: skill.id };
+  try {
+    const result = await runSkill(skill.id, {
+      now: opts.now ?? new Date(),
+      fetch: opts.fetch ?? globalThis.fetch,
+      approved: opts.approved,
+    });
+    return { matched: true, enabled: true, skillId: skill.id, result };
+  } catch (e) {
+    return { matched: true, enabled: true, skillId: skill.id, error: (e as Error).message };
+  }
 }

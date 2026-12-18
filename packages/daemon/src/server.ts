@@ -27,6 +27,7 @@ import { MultiRuns } from "./multirun";
 import { Scheduler } from "./scheduler";
 import { matchAndRunSkill, stripWakeWord, transcribe, voiceStatus } from "./voice";
 import { earStatus, EarSession, logEarUnavailable, prewarmEar, stopEar } from "./voice-ear";
+import { startWake, stopWake } from "./voice-wake";
 import { pty } from "./pty-manager";
 import { SnapFeature } from "./snap";
 import { MemoryStore, NOTE_SCOPES, TASK_STATES, memoryPath, type NoteScope, type TaskState } from "./memory";
@@ -72,6 +73,18 @@ function sayOut(text: string) {
     speakTts(t);
   } catch {}
 }
+let lastWakeAt = 0;
+function onWake(): void {
+  const now = Date.now();
+  const echo = getEchoState();
+  if (tts.isSpeaking() || now - lastWakeAt < 20000) return;
+  if (echo.endedAt && now - echo.endedAt < 3000) return;
+  lastWakeAt = now;
+  broadcast("wake", { at: now });
+  setPresence("listen");
+  sayOut("efendim abi");
+}
+startWake(onWake);
 
 /** Sohbet cevabı: token'ları biriktir; bitince/hatada Piper ile oku + ada durumunu güncelle. */
 let chatSpeakBuf = "";
@@ -616,13 +629,16 @@ on("POST", "/voice/ear/stream", () => {
         { isTtsSpeaking: () => tts.isSpeaking() },
       );
       earSess = sess;
+      stopWake();
       const r = sess.start();
       if (!r.ok) {
         if (earSess === sess) earSess = null;
+        startWake(onWake);
         return;
       }
       await sess.done;
       if (earSess === sess) earSess = null;
+      startWake(onWake);
     },
     {
       onClose: () => {
@@ -1060,7 +1076,7 @@ export function start(port = PORT) {
   if (process.env.YAREN_SCHEDULER !== "0") scheduler.run();
   if (process.env.YAREN_BRIEFING !== "0") briefing.start();
   // Kulak modelini arka planda ısıt (Seda ~12 sn): ilk oturum hazır worker'ı kullanır.
-  if (process.env.YAREN_VOICE_PREWARM !== "0") prewarmEar();
+  if (process.env.YAREN_VOICE_PREWARM === "1") prewarmEar();
   void startWindowWatcher(); // context-sniffer pencere watcher'ı (KWin betiği + journal) — arka planda ısınır
   console.log(`[daemon] yaren-linux-dive ${VERSION} → http://${HOST}:${server.port}  (veri: ${DATA_DIR})`);
   audit({ model: null, action: "daemon", command: "başlat", result: `pid ${process.pid}` });
@@ -1076,6 +1092,7 @@ async function shutdown() {
   for (const c of sessions.running.values()) c.abort();
   earSess?.cancel();
   earSess = null;
+  stopWake();
   stopEar();
   pty.killAll();
   stopAllMcp();

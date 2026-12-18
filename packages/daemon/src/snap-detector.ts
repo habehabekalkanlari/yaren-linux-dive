@@ -162,7 +162,7 @@ export function micCommand(): string[] | null {
     return parts.length ? parts : null;
   }
   if (process.env.YAREN_SNAP_MIC === "0") return null;
-  if (Bun.which("parec")) return ["parec", "--raw", "--format=s16le", "--rate=16000", "--channels=1"];
+  if (Bun.which("pw-record")) return ["pw-record", "--target", "alsa_input.pci-0000_00_1f.3.analog-stereo", "--rate", "16000", "--channels", "1", "--format", "s16", "--raw", "-"];
   if (Bun.which("arecord")) return ["arecord", "-q", "-t", "raw", "-f", "S16_LE", "-r", "16000", "-c", "1"];
   return null;
 }

@@ -245,6 +245,33 @@ export function guideSpeechText(result: GuideResult): string {
   return `${name} burada.`;
 }
 
+/** Agent (guide_element aracı) cevabı: kısa ve doğal; tooBroad/noCoords mevcut sesli metinlerini korur. */
+export function guideAgentSpeechText(result: GuideResult): string {
+  if (!result.found) return "Bulamadım abi, ekranda göremiyorum.";
+  if (result.tooBroad || result.noCoords) return guideSpeechText(result);
+  const name = result.name.trim() || "Öğe";
+  return `${name} burada abi.`;
+}
+
+export type GuideFlowCallbacks = {
+  lookup?: (query: string) => Promise<GuideResult>;
+  speak?: (text: string) => void;
+  broadcast?: (event: string, data: unknown) => void;
+  speechText?: (result: GuideResult) => string;
+};
+
+/**
+ * Guide akışı TEK kaynak: lookupGuide → konuşma metni → seslendir → overlay için SSE yayını.
+ * /guide endpoint'i ve agent guide_element aracı aynı fonksiyonu çağırır (kopya yok).
+ */
+export async function runGuideFlow(query: string, cb: GuideFlowCallbacks = {}): Promise<{ result: GuideResult; speech: string }> {
+  const result = await (cb.lookup ?? lookupGuide)(query);
+  const speech = (cb.speechText ?? guideSpeechText)(result);
+  cb.speak?.(speech);
+  cb.broadcast?.("guide", result.found ? { query, ...result } : { query, found: false });
+  return { result, speech };
+}
+
 export interface GuideLookupOptions {
   env?: Record<string, string | undefined>;
   helperPath?: string;
@@ -310,7 +337,7 @@ async function loadAtspiNodes(
   const helper = opts.helperPath ?? join(HELPERS_DIR, "atspi_guide.py");
   if (!existsSync(helper)) return { nodes: [], error: `AT-SPI yardımcısı yok: ${helper}` };
   const python = opts.python ?? env.YAREN_PYTHON ?? "python3";
-  const timeoutMs = opts.timeoutMs ?? 6500;
+  const timeoutMs = opts.timeoutMs ?? 9000;
   try {
     const proc = Bun.spawn([python, helper, query], {
       stdout: "pipe",

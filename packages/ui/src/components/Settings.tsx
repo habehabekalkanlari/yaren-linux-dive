@@ -18,7 +18,7 @@ export function Settings() {
   }, []);
   return (
     <>
-      <button className="fixed left-2 bottom-2 btn-ghost z-30" title="Ayarlar" onClick={() => (setTab(undefined), setOpen(true))}>
+      <button className="fixed left-2 bottom-2 btn-ghost z-30" title="Ayarlar" aria-label="Ayarlar" onClick={() => (setTab(undefined), setOpen(true))}>
         <IconGear size={15} />
       </button>
       {open && (

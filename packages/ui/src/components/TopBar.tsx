@@ -71,7 +71,7 @@ export function TopBar({ onHud }: { onHud: () => void }) {
           <IconCapsule size={13} /> Dive HUD
         </button>
       </div>
-      <button className="btn-ghost" title="Sağ çekmece" onClick={() => actions.setDrawer(drawer ? null : "diff")}>
+      <button className="btn-ghost" title="Sağ çekmece" aria-label="Sağ çekmece" onClick={() => actions.setDrawer(drawer ? null : "diff")}>
         <IconPanel size={15} />
       </button>
     </header>

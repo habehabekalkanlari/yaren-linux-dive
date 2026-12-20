@@ -44,7 +44,7 @@ import { SPEC_TIMING, predictSpeculativeIntent, preparePlan, speculativePrewarmE
 import { classifyConfirmationReply } from "./safety";
 import { cancelTts, getEchoState, setTtsEmitter, speakTts, tts, ttsStatus } from "./tts";
 import { DEFAULT_ECHO_GRACE_MS, shouldDropTranscript } from "./echo-guard";
-import { guideSpeechText, lookupGuide } from "./guide";
+import { guideAgentSpeechText, runGuideFlow } from "./guide";
 
 const VERSION = "0.1.0";
 const db = openDb();
@@ -126,7 +126,14 @@ function chatSpeakEvent(ev: string, data: unknown) {
 const sec = new Security(db, broadcast);
 const sessions = new Sessions(db, broadcast);
 const proposals = new Proposals(db, broadcast);
-const deps = { sessions, sec, broadcast, db, proposals };
+const deps = {
+  sessions,
+  sec,
+  broadcast,
+  db,
+  proposals,
+  guide: (query: string) => runGuideFlow(query, { broadcast, speak: sayGuide, speechText: guideAgentSpeechText }),
+};
 const multiruns = new MultiRuns(deps);
 /** FAZ A: yerel ajan görev çekirdeği (dry-run plan → onay → adımlar). */
 const agentTasks = new AgentTasks(broadcast);
@@ -667,15 +674,8 @@ on("POST", "/guide", async (req) => {
   const b = await body(req);
   const query = typeof b.query === "string" ? b.query.trim() : "";
   if (!query) return bad("query gerekli");
-  const result = await lookupGuide(query);
-  const speech = guideSpeechText(result);
-  sayGuide(speech);
-  if (result.found) {
-    broadcast("guide", { query, ...result });
-    return json(result);
-  }
-  broadcast("guide", { query, found: false });
-  return json({ found: false });
+  const { result } = await runGuideFlow(query, { broadcast, speak: sayGuide });
+  return json(result);
 });
 
 /* ---- Piper TTS (tek ses motoru; eSpeak yok, model yoksa hata) ---- */

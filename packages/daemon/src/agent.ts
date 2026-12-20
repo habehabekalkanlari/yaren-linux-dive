@@ -6,7 +6,7 @@ import { audit } from "./audit";
 import { parseComposer, SLASH_COMMANDS } from "./composer";
 import { captureScreen, readScreenGeometry, type Capture, type ScreenGeometry } from "./desktop";
 import { formatContextForPrompt, sniffContext, type ContextPayload } from "./context-sniffer";
-import { hasExplicitCoords, needsScreenFor } from "./intent";
+import { hasExplicitCoords, needsScreenFor, extractGuideQuery } from "./intent";
 import { parseReasoningMode, REASONING_DIRECTIVE, ThinkSplitter, type ReasoningMode } from "./reasoning";
 import { isExplicitRoutineSendAuthorized } from "./safety";
 import { estimateTokens, NoModelError, resolveModel, streamChat, type ChatMsg } from "./models";
@@ -17,6 +17,7 @@ import type { Db } from "./db";
 import type { Proposals } from "./proposals";
 import type { ActiveProvider } from "./providers";
 import type { Sessions } from "./sessions";
+import type { GuideResult } from "./guide";
 
 export type Emit = (event: string, data: unknown) => void;
 
@@ -33,6 +34,8 @@ function systemPrompt(o: {
   geometry: ScreenGeometry;
   sniff: ContextPayload;
   reasoningMode: ReasoningMode;
+  guideQuery?: string | null;
+  guideBlocked?: boolean;
 }) {
   return [
     "Sen Yaren'sin: kullanıcının Linux (KDE Plasma, Wayland) masaüstünde çalışan, tamamen yerel bir ajan. Türkçe cevap ver, kısa ve net ol.",
@@ -59,6 +62,12 @@ function systemPrompt(o: {
     '{"action":"type","text":"merhaba"}',
     '{"action":"exec","command":"git status"}',
     '{"action":"file_write","path":"src/a.ts","content":"..."}',
+    '{"action":"guide_element","query":"Close Tab"}',
+    "Guide aracı (guide_element): Ekrandaki bir öğeyi bulup işaret etmek için kullanılır; tıklama yapmaz. Kullanıcı \"Close Tab nerede\", \"Yeni sohbet nerede abi\", \"Close Tab'ı göster\" gibi EKRANDAKİ bir öğeyi sorarsa SADECE {\"action\":\"guide_element\",\"query\":\"<öğe adı>\"} bloğunu yaz. \"nerede\" geçen her cümlede çağırma (ör. \"ev nerede\", \"hava durumu nerede\" guide değildir). Bulunursa \"<ad> burada abi.\", bulunamazsa \"Bulamadım abi, ekranda göremiyorum.\" de; tooBroad/noCoords durumunda aracın verdiği mevcut metni koru.",
+    ...(o.guideQuery
+      ? [`Kullanıcı ekrandaki bir öğeyi soruyor: "${o.guideQuery}". Bu istek için guide_element aracını kullan: {"action":"guide_element","query":${JSON.stringify(o.guideQuery)}}`]
+      : []),
+    ...(o.guideBlocked ? ["Bu cümle ekrandaki bir öğe sorusu DEĞİL; guide_element aracını çağırma, normal cevap ver."] : []),
     "Her eylem kullanıcının izin kartından geçer; ~/.config, ~/.ssh, ~/.gnupg ve .env dosyaları yasaktır.",
     "file_write dosyaya hemen yazmaz: kullanıcıya diff olarak gösterilir, o Kabul Et derse yazılır. Dosyanın TAM yeni içeriğini ver.",
     ...o.skills.map((s) => `\n# Beceri\n${s}`),
@@ -112,7 +121,15 @@ function mapToScreen(a: Action, cap: Capture | null): Action {
 const SCREEN_FOLLOWUP =
   "İşte ekran görüntüsü. Düğmeyi/öğeyi bul, merkezini hesapla ve click bloğu ver. Koordinat MANTIKSAL ekran pikselidir (görüntü pikseli kullanacaksan \"coord\":\"image\" ekle). Bulamazsan click yazma, sadece 'bulamadım' de.";
 
-export type Deps = { sessions: Sessions; sec: Security; broadcast: Emit; db: Db; proposals: Proposals };
+export type Deps = {
+  sessions: Sessions;
+  sec: Security;
+  broadcast: Emit;
+  db: Db;
+  proposals: Proposals;
+  /** Guide akışı (lookupGuide + overlay + ses): server tarafından enjekte edilir, kopya kod yok. */
+  guide?: (query: string) => Promise<{ result: GuideResult; speech: string }>;
+};
 type Req = { session: string; text: string; capture?: boolean; origin?: "voice" | "schedule" | "multi"; reasoning?: unknown };
 
 export async function runChat(deps: Deps, req: Req, emit: Emit, signal: AbortSignal) {
@@ -226,6 +243,8 @@ async function converse(o: {
   }
 
   const fileCtx = parsed.files.filter((f) => f.content).map((f) => `\n--- @${f.path} ---\n${f.content}`).join("");
+  const guideQuery = extractGuideQuery(parsed.text);
+  const guideBlocked = !guideQuery && /\b(nerede|göster|goster)\b/iu.test(parsed.text);
   const sys = systemPrompt({
     goal: s.goal,
     live: sec.liveMode,
@@ -236,6 +255,8 @@ async function converse(o: {
     geometry,
     sniff,
     reasoningMode: o.reasoningMode,
+    guideQuery,
+    guideBlocked,
   });
   const history: ChatMsg[] = [];
   let budget = HISTORY_BUDGET - estimateTokens(sys + fileCtx);
@@ -378,6 +399,7 @@ async function converse(o: {
         proposals: deps.proposals,
         instruction: parsed.text,
         routineSendAuthorized,
+        guide: deps.guide,
       });
       if (r.status === "proposed") {
         // Öneri kullanıcı kararını bekler; döngü burada durur, model kendi kendine "yazıldı" sanmaz.
@@ -387,7 +409,11 @@ async function converse(o: {
       } else if (r.status === "error") step(`${a.action} hata: ${r.message}`, "error");
       else if (r.status === "denied") step(r.message, "deny");
       emit("action", { action: a, result: r });
-      results.push(`${a.action}: ${r.status} — ${r.message}${r.output ? `\n${r.output.slice(0, 2000)}` : ""}`);
+      results.push(
+        a.action === "guide_element"
+          ? `${a.action}: ${r.status} — ${r.message}${r.output ? `\n${r.output.slice(0, 2000)}` : ""}\nKullanıcıya kısa cevap olarak aynen şunu söyle: ${r.message}`
+          : `${a.action}: ${r.status} — ${r.message}${r.output ? `\n${r.output.slice(0, 2000)}` : ""}`,
+      );
     }
     if (signal.aborted || (!executed && !(screenRequested && cap))) break;
     if (screenRequested && cap && !executed) {
@@ -471,6 +497,7 @@ export async function runOnce(
       proposals: deps.proposals,
       runId: o.runId,
       allowExec: false,
+      guide: deps.guide,
     });
     if (r.status === "proposed" && r.proposal) proposals.push({ id: r.proposal, path: a.path });
     else skipped.push(`file_write ${a.path}: ${r.message}`);

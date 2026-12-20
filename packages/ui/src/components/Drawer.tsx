@@ -30,7 +30,7 @@ export function Drawer() {
           ))}
         </div>
         <div className="flex-1" />
-        <button className="btn-ghost" title="Kapat" onClick={() => actions.setDrawer(null)}>
+        <button className="btn-ghost" title="Kapat" aria-label="Kapat" onClick={() => actions.setDrawer(null)}>
           <IconX size={14} />
         </button>
       </div>

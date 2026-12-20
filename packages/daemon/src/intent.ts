@@ -24,3 +24,49 @@ export function needsScreenFor(text: string): boolean {
 export function hasExplicitCoords(text: string): boolean {
   return /\(?\s*\d{1,4}\s*[,;]\s*\d{1,4}\s*\)?/.test(text);
 }
+
+/**
+ * Guide (ekrandaki öğeyi göster) niyeti: "Close Tab nerede", "Close Tab nerede abi",
+ * "Yeni sohbet'i göster" gibi ekrandaki bir öğeyi soran cümleler.
+ * "nerede" geçen her cümleyi tetiklemez: hedef ekran/arayüz öğesine benzemiyorsa
+ * (ör. "ev nerede") null döner.
+ */
+const GUIDE_UI_TARGET_RE =
+  /\b(button|buton|dugme|düğme|tab|sekme|menu|menü|link|baglanti|bağlantı|ayar|settings|sohbet|chat|gonder|gönder|kapat|kaydet|ekle|arama|ara|mesaj|profil|hesap|dosya|klasor|klasör|pencere|panel|cekmece|çekmece|ada|hud|workspace|bildirim|takvim|gecmis|geçmiş|sabitli|proje|model|saglayici|sağlayıcı|kalkan|shield|mikrofon|ses|durdur|duraklat|onayla|reddet|iptal|kaldir|kaldır|simge|ikon|icon|kutu|alan|baslik|başlık|satir|satır|liste|oge|öğe|secenek|seçenek|form|girdi|input|cikis|çıkış|giris|giriş|oturum|kullanici|kullanıcı|dive)\b/iu;
+
+function cleanGuideObject(raw: string): string {
+  return raw
+    .replace(/^["'“”‘’`]+|["'“”‘’`]+$/g, "")
+    .replace(/['’][\p{L}]+$/u, "") // "Close Tab'ı" → "Close Tab"
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function extractGuideQuery(text: string): string | null {
+  const t = String(text ?? "").replace(/[’‘]/g, "'").trim();
+  if (!t || t.startsWith("/")) return null;
+
+  // 1) "<öğe> nerede [abi]?"
+  const where = /^(.+?)\s+nerede(?:\s+(?:abi|be|ya|acaba|peki|canım))?[\s?!.…]*$/iu.exec(t);
+  if (where) {
+    const q = cleanGuideObject(where[1]);
+    if (!q || q.length > 80) return null;
+    const quoted = /["'“”‘’`]/.test(where[1]) || /\bekranda(?:ki)?\b/iu.test(t);
+    if (!quoted && !GUIDE_UI_TARGET_RE.test(q)) return null;
+    return q;
+  }
+
+  // 2) "(bana/ekranda) <öğe>'i göster [abi]" veya "<öğe>'i işaret et"
+  const show = /^(?:bana\s+|ekranda(?:ki)?\s+|şunu\s+)?(.+?)(?:'[\p{L}]+)?\s+(?:göster(?:ir\s+misin)?|göster|işaret\s+et)(?:\s+(?:abi|be|ya|acaba|peki|canım))?[\s?!.…]*$/iu.exec(t);
+  if (show) {
+    const q = cleanGuideObject(show[1]);
+    if (!q || q.length > 80) return null;
+    if (/^(resim|fotoğraf|fotograf|video|film|harita|hava|saat|tarih)$/iu.test(q)) return null;
+    return q;
+  }
+  return null;
+}
+
+export function isGuideLookupIntent(text: string): boolean {
+  return extractGuideQuery(text) !== null;
+}

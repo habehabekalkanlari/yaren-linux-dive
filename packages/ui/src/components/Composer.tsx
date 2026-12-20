@@ -114,7 +114,7 @@ export function Composer() {
         </div>
         <div className="composer-tools">
           <div className="relative">
-            <button className="btn-ghost h-8" title="Ekle" onClick={() => setPlusOpen((o) => !o)}>
+            <button className="btn-ghost h-8" title="Ekle" aria-label="Ekle" onClick={() => setPlusOpen((o) => !o)}>
               <IconPlus size={15} />
             </button>
             {plusOpen && <PlusMenu onCapture={() => (setCapture(true), setPlusOpen(false))} onAppend={append} onClose={() => setPlusOpen(false)} />}
@@ -127,7 +127,7 @@ export function Composer() {
               ref.current?.focus();
             }}
           />
-          <button className="btn-ghost h-8" title="Çoklu çalıştırma: aynı görev iki modele" onClick={() => setMulti(true)} disabled={streaming}>
+          <button className="btn-ghost h-8" title="Çoklu çalıştırma: aynı görev iki modele" aria-label="Çoklu çalıştırma" onClick={() => setMulti(true)} disabled={streaming}>
             <IconSplit size={15} />
           </button>
           <div className="flex-1" />
@@ -147,11 +147,11 @@ export function Composer() {
           </select>
           <ModelSelect />
           {streaming ? (
-            <button className="btn-primary" onClick={() => actions.stop()} title="Durdur (Esc)">
+            <button className="btn-primary" onClick={() => actions.stop()} title="Durdur (Esc)" aria-label="Durdur">
               <IconStop size={14} /> Durdur
             </button>
           ) : (
-            <button className="btn-primary" onClick={send} disabled={!text.trim() && !capture}>
+            <button className="btn-primary" onClick={send} disabled={!text.trim() && !capture} aria-label="Gönder">
               <IconSend size={14} /> Gönder
             </button>
           )}

@@ -39,8 +39,8 @@ function NewTask({ onDone }: { onDone: () => void }) {
       <input className="input" placeholder="görev adı" value={task} autoFocus onChange={(e) => setTask(e.target.value)} onKeyDown={(e) => e.key === "Enter" && create()} />
       {err && <span className="text-[12px] text-muted">{err}</span>}
       <div className="flex gap-1.5 justify-end">
-        <button className="btn" onClick={onDone}>Vazgeç</button>
-        <button className="btn-primary" onClick={create}>Oluştur</button>
+        <button className="btn" onClick={onDone} aria-label="Vazgeç">Vazgeç</button>
+        <button className="btn-primary" onClick={create} aria-label="Oluştur">Oluştur</button>
       </div>
       <span className="text-[11px] text-muted">~/Yaren-Worktrees/&lt;görev&gt;/ — ana repo kirletilmez</span>
     </div>
@@ -75,10 +75,10 @@ export function Sidebar() {
           Yaren
         </span>
         <div className="flex gap-1">
-          <button className="btn-ghost" title="Yeni worktree görevi" onClick={() => setCreating(true)}>
+          <button className="btn-ghost" title="Yeni worktree görevi" aria-label="Yeni worktree görevi" onClick={() => setCreating(true)}>
             <IconBranch size={14} />
           </button>
-          <button className="btn-ghost" title="Yeni sohbet" onClick={() => actions.create({ title: "Yeni sohbet" })}>
+          <button className="btn-ghost" title="Yeni sohbet" aria-label="Yeni sohbet" onClick={() => actions.create({ title: "Yeni sohbet" })}>
             <IconPlus size={15} />
           </button>
         </div>

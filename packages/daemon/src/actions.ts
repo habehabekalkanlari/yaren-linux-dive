@@ -1,4 +1,5 @@
 import { audit } from "./audit";
+import { guideAgentSpeechText, runGuideFlow, type GuideResult } from "./guide";
 import {
   execInput,
   inputCommandText,
@@ -24,7 +25,8 @@ export type Action =
   | { action: "type"; text: string; target?: string }
   | { action: "exec"; command: string }
   | { action: "file_write"; path: string; content: string }
-  | { action: "mcp"; server: string; tool: string; args?: unknown };
+  | { action: "mcp"; server: string; tool: string; args?: unknown }
+  | { action: "guide_element"; query: string };
 
 /**
  * Koordinat uzayı — TEK KAYNAK. Model eyleme ne yazdıysa sistem onu uygular, çift çeviri yapmaz:
@@ -53,6 +55,7 @@ export type ActionCtx = {
   allowExec?: boolean; // çoklu çalıştırmada false: yan etki yok
   instruction?: string; // kullanıcı talimatı (rutin gönderi yetkisi + risk kademesi için)
   routineSendAuthorized?: boolean; // isExplicitRoutineSendAuthorized (7 koşulun hepsi)
+  guide?: (query: string) => Promise<{ result: GuideResult; speech: string }>; // Guide akışı (lookup + overlay + ses)
 };
 
 export function validateAction(raw: any): Action | null {
@@ -81,6 +84,8 @@ export function validateAction(raw: any): Action | null {
         : null;
     case "mcp":
       return typeof raw.server === "string" && typeof raw.tool === "string" ? { action: "mcp", server: raw.server, tool: raw.tool, args: raw.args } : null;
+    case "guide_element":
+      return typeof raw.query === "string" && raw.query.trim() ? { action: "guide_element", query: raw.query.trim().slice(0, 200) } : null;
   }
   return null;
 }
@@ -107,6 +112,16 @@ function inputPlans(a: Action): InputPlan[] {
  *  4) çalıştır → audit.log
  */
 export async function runAction(a: Action, ctx: ActionCtx): Promise<ActionResult> {
+  if (a.action === "guide_element") {
+    try {
+      const r = ctx.guide
+        ? await ctx.guide(a.query)
+        : await runGuideFlow(a.query, { speechText: guideAgentSpeechText });
+      return { status: "executed", message: r.speech, output: JSON.stringify(r.result) };
+    } catch (e: any) {
+      return { status: "error", message: String(e?.message ?? e) };
+    }
+  }
   // 0) Otomatik ekran okuma + mantıksal → fiziksel çeviri:
   //    Geometri kscreen-doctor -o'dan MANTIKSAL gelir (2304x1296, merkez 1152,648).
   //    ydotool mutlak koordinatı FİZİKSEL piksel ister → HER ZAMAN × ekran ölçeği (bu makinede 1.25:
@@ -241,6 +256,8 @@ export function describe(a: Action): { kind: ActionKind; summary: string; detail
       return { kind: "exec", summary: "Komut çalıştır (sandbox, ağsız)", detail: a.command };
     case "file_write":
       return { kind: "file_write", summary: `Dosya yaz: ${a.path}`, detail: `${a.path}\n---\n${a.content.slice(0, 1500)}${a.content.length > 1500 ? "\n…" : ""}` };
+    case "guide_element":
+      return { kind: "info" as ActionKind, summary: `Ekranda göster: ${a.query}`, detail: a.query };
     case "mcp":
       return { kind: "mcp", summary: `MCP aracı: ${a.server}/${a.tool}`, detail: JSON.stringify(a.args ?? {}, null, 2).slice(0, 2000) };
   }

@@ -159,6 +159,7 @@ export function VoiceButton({ onText }: { onText: (t: string) => void }) {
       <button
         className={`btn-ghost h-8 ${listening ? "text-text bg-hover" : ""}`}
         title={listening ? "Bitir ve metni kullan" : "Sesli komut (yerel)"}
+        aria-label="Sesli komut"
         disabled={busy}
         onClick={onClick}
         onPointerEnter={hoverWarm}

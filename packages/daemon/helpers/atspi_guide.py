@@ -273,7 +273,10 @@ def main() -> int:
                 if d and p and p != "/org/a11y/atspi/null":
                     walk(d, p, depth + 1, children_ancestors)
 
-    for dest, path in roots[0]:
+    root_list = list(roots[0])
+    # Yaren (Electron) pencereleri önce taranır: ağacın sonunda kalıp süre dolmasın.
+    root_list.sort(key=lambda rp: 0 if (rp[0] and rp[1] and get_prop(rp[0], rp[1], "Name") == "electron") else 1)
+    for dest, path in root_list:
         if dest and path:
             walk(dest, path, 0, ())
 

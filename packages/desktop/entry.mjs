@@ -1,6 +1,7 @@
 // Yaren Linux Dive — Electron giriş noktası.
 // Daemon'u (Bun) başlatır; Workspace penceresi + Dive HUD (quake) + tray.
 import { app, BrowserWindow, ipcMain } from "electron";
+import { execFileSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DAEMON, ensureDaemon, hardenContents, lockNetwork } from "./daemon-boot.mjs";
@@ -32,6 +33,27 @@ app.commandLine.appendSwitch("js-flags", "--max-old-space-size=256");
 // Electron/Chromium erişilebilirlik ağacı (AT-SPI) yalnızca bu bayrakla tam derinlikte açılır.
 // Yaren pencerelerini (Workspace/HUD/Ada) Guide modunun görebilmesi için gerekli.
 app.commandLine.appendSwitch("force-renderer-accessibility");
+// Chromium, oturumun erişilebilirlik durumu (org.a11y.Status.IsEnabled) kapalıyken AT-SPI'ye
+// kendini kaydetmez; bayrak tek başına yetmez. Açılışta aç ki Yaren'in kendi düğmeleri ağaca çıksın.
+try {
+  execFileSync(
+    "gdbus",
+    [
+      "call",
+      "--session",
+      "--dest",
+      "org.a11y.Bus",
+      "--object-path",
+      "/org/a11y/bus",
+      "--method",
+      "org.freedesktop.DBus.Properties.Set",
+      "org.a11y.Status",
+      "IsEnabled",
+      "<true>",
+    ],
+    { stdio: "ignore", timeout: 1500 },
+  );
+} catch {}
 // GPU süreci bu donanımda SIGILL ile çöküyor ve RAM yiyor → varsayılan yazılım çizimi. YAREN_GPU=1 ile aç.
 if (process.env.YAREN_GPU !== "1") app.disableHardwareAcceleration();
 

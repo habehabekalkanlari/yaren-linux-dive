@@ -82,25 +82,26 @@ export function Hud({ onWorkspace }: { onWorkspace: () => void }) {
         </div>
 
         <div className="flex items-center gap-2 px-3 py-2 shrink-0">
-          <button className={`btn-ghost h-8 ${capture ? "text-text" : ""}`} title={capture ? "Ekran görüntüsü eklenecek" : "Ekran görüntüsü yok"} onClick={() => setCapture((c) => !c)}>
+          <button className={`btn-ghost h-8 ${capture ? "text-text" : ""}`} title={capture ? "Ekran görüntüsü eklenecek" : "Ekran görüntüsü yok"} aria-label="Ekran görüntüsü" onClick={() => setCapture((c) => !c)}>
             <IconScreen size={15} />
           </button>
           <input
             ref={input}
             className="flex-1 bg-transparent outline-none text-[14px] placeholder:text-muted"
+            aria-label="Görev"
             placeholder="Görev ver…  (Enter: gönder · Esc: durdur/kapat)"
             value={task}
             onChange={(e) => setTask(e.target.value)}
             onKeyDown={(e) => e.key === "Enter" && !e.nativeEvent.isComposing && go()}
           />
-          <button className={running ? "btn" : "btn-primary"} onClick={go} disabled={!task.trim() || running} title="Gönder">
+          <button className={running ? "btn" : "btn-primary"} onClick={go} disabled={!task.trim() || running} title="Gönder" aria-label="Gönder">
             <IconSend size={14} />
           </button>
           {/* Durdur her zaman yerinde; yalnızca çalışan görev varken etkin */}
-          <button className={running ? "btn-primary" : "btn"} onClick={() => actions.stop()} disabled={!running} title="Durdur (Esc)">
+          <button className={running ? "btn-primary" : "btn"} onClick={() => actions.stop()} disabled={!running} title="Durdur (Esc)" aria-label="Durdur">
             <IconStop size={14} /> Durdur
           </button>
-          <button className="btn" onClick={onWorkspace} title="Workspace'e Geç (Esc)">
+          <button className="btn" onClick={onWorkspace} title="Workspace'e Geç (Esc)" aria-label="Workspace'e Geç">
             <IconPanel size={14} /> Workspace'e Geç
           </button>
         </div>

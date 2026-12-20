@@ -1,5 +1,6 @@
 
-<img width="1873" height="1216" alt="Screenshot_20261215_174713" src="https://github.com/user-attachments/assets/f9ef8e6e-ebda-40b3-9fce-ee806edde538" />
+<img width="2688" height="1512" alt="Gemini_Generated_Image_f3088ce3d85ef7fe" src="https://github.com/user-attachments/assets/a8f29ac3-5922-40b1-9bf8-d7cb14b5e148" />
+
 
 
 # Yaren Linux Dive

@@ -44,6 +44,7 @@ import { SPEC_TIMING, predictSpeculativeIntent, preparePlan, speculativePrewarmE
 import { classifyConfirmationReply } from "./safety";
 import { cancelTts, getEchoState, setTtsEmitter, speakTts, tts, ttsStatus } from "./tts";
 import { DEFAULT_ECHO_GRACE_MS, shouldDropTranscript } from "./echo-guard";
+import { guideSpeechText, lookupGuide } from "./guide";
 
 const VERSION = "0.1.0";
 const db = openDb();
@@ -63,6 +64,15 @@ function setPresence(mode: PresenceMode) {
   if (presenceMode === mode) return;
   presenceMode = mode;
   broadcast("presence", { mode, at: Date.now() });
+}
+
+/** Guide sesi: TTS kapalı/hazır değilse sessizce geç; hata üretmez. */
+function sayGuide(text: string) {
+  if (process.env.YAREN_TTS === "0" || tts.isMuted()) return;
+  try {
+    if (!ttsStatus().ok) return;
+    speakTts(text);
+  } catch {}
 }
 
 /** Ses: Piper TTS (eSpeak yok). Testlerde YAREN_TTS=0 otomatik konuşmayı kapatır. */
@@ -651,6 +661,22 @@ on("POST", "/voice/ear/stream", () => {
 
 /* ---- Ada (Floating Island) göstergesi: idle | listen | voice ---- */
 on("GET", "/presence/status", () => json({ mode: presenceMode }));
+
+/* ---- Guide: öğeyi bul, işaretle (overlay SSE), kısa Türkçe söyle — asla tıklama yok ---- */
+on("POST", "/guide", async (req) => {
+  const b = await body(req);
+  const query = typeof b.query === "string" ? b.query.trim() : "";
+  if (!query) return bad("query gerekli");
+  const result = await lookupGuide(query);
+  const speech = guideSpeechText(result);
+  sayGuide(speech);
+  if (result.found) {
+    broadcast("guide", { query, ...result });
+    return json(result);
+  }
+  broadcast("guide", { query, found: false });
+  return json({ found: false });
+});
 
 /* ---- Piper TTS (tek ses motoru; eSpeak yok, model yoksa hata) ---- */
 on("GET", "/tts/status", () => json(ttsStatus()));

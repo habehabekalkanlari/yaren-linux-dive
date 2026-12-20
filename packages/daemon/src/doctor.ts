@@ -8,6 +8,7 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { connect } from "node:net";
+import { execFileSync } from "node:child_process";
 import { Database } from "bun:sqlite";
 
 const HOST = "127.0.0.1";
@@ -117,6 +118,80 @@ function sttDoctor(): { ok: boolean; line: string } {
   return { ok: true, line: "✅ STT: earlybird / model yolu var" };
 }
 
+/** AT-SPI erişilebilirlik servisi: org.a11y.Bus + kayıt defteri yanıt veriyor mu? */
+function atspiDoctor(): { ok: boolean; line: string } {
+  let address = "";
+  try {
+    const out = execFileSync(
+      "gdbus",
+      ["call", "--session", "--dest", "org.a11y.Bus", "--object-path", "/org/a11y/bus", "--method", "org.a11y.Bus.GetAddress"],
+      { encoding: "utf8", timeout: 1200, stdio: ["ignore", "pipe", "ignore"] },
+    );
+    const m = /'([^']+)'/.exec(out);
+    address = m?.[1] ?? "";
+  } catch {
+    address = "";
+  }
+  if (!address) {
+    return {
+      ok: false,
+      line: "⚠️ AT-SPI: erişilebilirlik servisi çalışmıyor (org.a11y.Bus yok — at-spi2-core paketini kurun ve oturumu yeniden açın)",
+    };
+  }
+  try {
+    execFileSync(
+      "gdbus",
+      [
+        "call",
+        "--address",
+        address,
+        "--dest",
+        "org.a11y.atspi.Registry",
+        "--object-path",
+        "/org/a11y/atspi/accessible/root",
+        "--method",
+        "org.a11y.atspi.Accessible.GetRoleName",
+      ],
+      { encoding: "utf8", timeout: 1200, stdio: ["ignore", "pipe", "ignore"] },
+    );
+  } catch {
+    return {
+      ok: false,
+      line: "⚠️ AT-SPI: erişilebilirlik servisi çalışmıyor (org.a11y.atspi kayıt defteri cevap vermiyor — at-spi2-core servisini kontrol edin)",
+    };
+  }
+  let toolkit: boolean | null = null;
+  try {
+    const gs = execFileSync("gsettings", ["get", "org.gnome.desktop.interface", "toolkit-accessibility"], {
+      encoding: "utf8",
+      timeout: 800,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    toolkit = /true/i.test(gs);
+  } catch {}
+  try {
+    execFileSync("python3", ["-c", "import gi"], { timeout: 1000, stdio: "ignore" });
+  } catch {
+    return {
+      ok: false,
+      line: "⚠️ AT-SPI: servis çalışıyor ama python3-gi eksik — guide yardımcısı çalışamaz",
+    };
+  }
+  if (toolkit === false) {
+    return {
+      ok: true,
+      line: "⚠️ AT-SPI: servis çalışıyor; toolkit-accessibility=false (Electron/GTK ağacı eksik olabilir). Açmak için: gsettings set org.gnome.desktop.interface toolkit-accessibility true — Electron/Chromium uygulamaları ayrıca --force-renderer-accessibility ile açılmalı (Yaren kendi pencerelerine bu bayrağı ekler)",
+    };
+  }
+  return {
+    ok: true,
+    line:
+      toolkit === true
+        ? "✅ AT-SPI: erişilebilirlik servisi çalışıyor (toolkit-accessibility=true; Electron/Chromium için --force-renderer-accessibility gerekir — Yaren pencerelerinde açık)"
+        : "✅ AT-SPI: erişilebilirlik servisi çalışıyor (toolkit-accessibility okunamadı; Electron/Chromium için --force-renderer-accessibility gerekir — Yaren pencerelerinde açık)",
+  };
+}
+
 async function main() {
   const lines: string[] = ["Yaren Linux Dive — doctor"];
   let failed = false;
@@ -145,6 +220,10 @@ async function main() {
   const stt = sttDoctor();
   lines.push(stt.line);
   if (!stt.ok) failed = true;
+
+  // 2c) AT-SPI erişilebilirlik servisi (guide öğe bulma için)
+  const atspi = atspiDoctor();
+  lines.push(atspi.line);
 
   // 3) Sağlayıcı yapılandırması
   const cfg = readProviderConfig();

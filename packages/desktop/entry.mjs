@@ -10,6 +10,7 @@ import { createTray } from "./tray.mjs";
 import { installDesktopLog } from "./log.mjs";
 import { watchDaemonEvents } from "./daemon-events.mjs";
 import { IslandController } from "./island.mjs";
+import { GuideOverlay } from "./guide-overlay.mjs";
 
 // Masaüstü logları daemon ile aynı dosyaya: ~/.local/share/yaren-linux-dive/logs/yaren.log
 installDesktopLog("desktop");
@@ -28,6 +29,9 @@ app.commandLine.appendSwitch("disable-background-networking");
 app.commandLine.appendSwitch("disable-component-update");
 app.commandLine.appendSwitch("disable-domain-reliability");
 app.commandLine.appendSwitch("js-flags", "--max-old-space-size=256");
+// Electron/Chromium erişilebilirlik ağacı (AT-SPI) yalnızca bu bayrakla tam derinlikte açılır.
+// Yaren pencerelerini (Workspace/HUD/Ada) Guide modunun görebilmesi için gerekli.
+app.commandLine.appendSwitch("force-renderer-accessibility");
 // GPU süreci bu donanımda SIGILL ile çöküyor ve RAM yiyor → varsayılan yazılım çizimi. YAREN_GPU=1 ile aç.
 if (process.env.YAREN_GPU !== "1") app.disableHardwareAcceleration();
 
@@ -42,6 +46,7 @@ let main = null;
 let hud = null;
 let trayApi = null;
 let island = null;
+let guideOverlay = null;
 let stopEventWatch = null;
 let hotkey = "Super+Space"; // Alt+Space KRunner ile çakışır
 let quitting = false;
@@ -161,11 +166,17 @@ app.whenReady().then(async () => {
   });
   hud.register(hotkey, () => island?.toggleComposer());
   island.show(); // ada açılışta bottomCenter'da (varsayılan preset)
+  // Guide overlay ayrı, şeffaf, click-through pencere (Ada'dan bağımsız; KWin ada kuralına dokunmaz).
+  guideOverlay = new GuideOverlay();
   // İzin beklenirken ada sürüklenemez (daemon /events akışı).
   stopEventWatch = watchDaemonEvents((ev, data) => {
     if (ev === "permission") island?.setPendingConfirmation(true);
     if (ev === "permission_resolved") island?.setPendingConfirmation(false);
     if (ev === "hello") island?.setPendingConfirmation(Array.isArray(data?.pending) && data.pending.length > 0);
+    if (ev === "guide") {
+      if (data?.found && !data?.tooBroad && !data?.noCoords) guideOverlay?.show(data);
+      else guideOverlay?.hide(data?.tooBroad ? "çok geniş" : data?.noCoords ? "koordinat yok" : "bulunamadı");
+    }
   });
   trayApi = createTray({
     assets: join(HERE, "assets"),
@@ -212,6 +223,7 @@ app.on("window-all-closed", () => {}); // tray'de yaşar
 app.on("before-quit", () => {
   quitting = true;
   stopEventWatch?.();
+  guideOverlay?.destroy();
   island?.destroy();
   hud?.destroy();
   daemonChild?.kill("SIGTERM"); // sadece kendi başlattığımız daemon

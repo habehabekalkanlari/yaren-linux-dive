@@ -11,7 +11,8 @@ const ydo = fakeYdotool();
 /** WS terminale bağlan, çıktıyı biriktir. */
 async function openTerm(base: string) {
   const { id } = await (await post(base, "/terminal/create", { cols: 80, rows: 24 })).json();
-  const ws = new WebSocket(`${base.replace("http", "ws")}/terminal/${id}`);
+  const { ticket } = await (await post(base, "/events/ticket", {})).json();
+  const ws = new WebSocket(`${base.replace("http", "ws")}/terminal/${id}?ticket=${encodeURIComponent(ticket)}`);
   ws.binaryType = "arraybuffer";
   let out = "";
   ws.onmessage = (e) => (out += typeof e.data === "string" ? e.data : new TextDecoder().decode(e.data));

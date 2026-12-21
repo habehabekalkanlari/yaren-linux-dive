@@ -68,7 +68,7 @@ describe("Kabul: yeniden başlatınca oturum + diff geri gelir", () => {
       const p = await (await fetch(`${d2.base}/permissions`)).json();
       expect(p.pending.length).toBe(0);
       expect(p.history.find((h: any) => h.id === id).decision).toBe("timeout");
-      expect((await (await fetch(`${d2.base}/health`)).json()).live).toBe(false);
+      expect((await (await fetch(`${d2.base}/status`)).json()).live).toBe(false);
       expect(ydo.realInput().some((c) => c.includes("-x 1 -y 1"))).toBe(false);
     } finally {
       await d2.stop();

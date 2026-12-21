@@ -1,12 +1,13 @@
 // Daemon /events SSE aboneliği (Electron ana süreç): izin bekleyen ada durumu vb.
-import { DAEMON } from "./daemon-boot.mjs";
+import { DAEMON, getEventTicket } from "./daemon-boot.mjs";
 
 export function watchDaemonEvents(onEvent) {
   let stopped = false;
   (async () => {
     while (!stopped) {
       try {
-        const r = await fetch(`${DAEMON}/events`, { headers: { accept: "text/event-stream" } });
+        const ticket = await getEventTicket();
+        const r = await fetch(`${DAEMON}/events?ticket=${encodeURIComponent(ticket)}`, { headers: { accept: "text/event-stream" } });
         if (!r.ok || !r.body) throw new Error("sse yok");
         const reader = r.body.getReader();
         const dec = new TextDecoder();

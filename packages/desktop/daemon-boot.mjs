@@ -1,10 +1,43 @@
 // Daemon (Bun) başlatma + yerel ağ kilidi.
 import { session } from "electron";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 
 export const DAEMON = "http://127.0.0.1:4096";
+const DATA_DIR = process.env.YAREN_DATA_DIR || join(homedir(), ".local/share/yaren-linux-dive");
+export const TOKEN_PATH = join(DATA_DIR, "token");
+
+/** Token'ı daemon'dan değil, aynı token dosyasından okur. Loga/hata mesajına yazılmaz. */
+export function readToken() {
+  try {
+    return readFileSync(TOKEN_PATH, "utf8").trim();
+  } catch {
+    return "";
+  }
+}
+
+/** Electron ana sürecinden tokenlı daemon isteği (dosyadaki token ile). */
+export async function daemonFetch(path, init = {}) {
+  const headers = new Headers(init.headers ?? {});
+  const t = readToken();
+  if (t) headers.set("authorization", `Bearer ${t}`);
+  return fetch(`${DAEMON}${path}`, { ...init, headers });
+}
+
+/** Başlık gönderemeyen SSE için tek kullanımlık kısa ömürlü ticket alır. */
+export async function getEventTicket() {
+  const r = await daemonFetch("/events/ticket", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: "{}",
+  });
+  if (!r.ok) throw new Error("ticket yok");
+  const j = await r.json();
+  if (!j?.ticket) throw new Error("ticket yok");
+  return j.ticket;
+}
 
 export async function health(timeoutMs = 800) {
   try {
@@ -53,6 +86,22 @@ export function lockNetwork() {
       u.startsWith("blob:");
     if (!ok) console.warn(`[desktop] engellendi: ${u.slice(0, 120)}`);
     cb({ cancel: !ok });
+  });
+  // Renderer isteklerine (sayfa, fetch, SSE, WS) token dosyasındaki Bearer başlığını ana süreçte ekle.
+  // Token tarayıcıya gömülmez ve localStorage'a yazılmaz.
+  ses.webRequest.onBeforeSendHeaders((details, cb) => {
+    try {
+      const u = details.url;
+      const ours = u === DAEMON || u.startsWith(`${DAEMON}/`) || u.startsWith("ws://127.0.0.1:4096/");
+      const t = ours ? readToken() : "";
+      if (t) {
+        const headers = { ...details.requestHeaders };
+        delete headers.authorization;
+        headers.Authorization = `Bearer ${t}`;
+        return cb({ requestHeaders: headers });
+      }
+    } catch {}
+    cb({ requestHeaders: details.requestHeaders });
   });
   // Sadece mikrofon (sesli komut, kullanıcı mikrofon düğmesine basınca). Kamera/ekran/bildirim/konum kapalı.
   // Ses kaydı daemon'a (127.0.0.1) gider, yerel whisper.cpp ile çevrilir; dışarı çıkmaz.

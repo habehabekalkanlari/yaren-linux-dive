@@ -4,7 +4,7 @@ import { app, BrowserWindow, ipcMain } from "electron";
 import { execFileSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { DAEMON, ensureDaemon, hardenContents, lockNetwork } from "./daemon-boot.mjs";
+import { DAEMON, daemonFetch, ensureDaemon, hardenContents, lockNetwork } from "./daemon-boot.mjs";
 import { QuakeHud } from "./quake-mode.mjs";
 import { onHudHide, onHudShow } from "./hud-policy.mjs";
 import { createTray } from "./tray.mjs";
@@ -165,7 +165,7 @@ app.whenReady().then(async () => {
   if (!d.ok) return failWindow(d.error ?? "bilinmeyen");
   let s = {};
   try {
-    s = await (await fetch(`${DAEMON}/settings`)).json();
+    s = await (await daemonFetch("/settings")).json();
     if (s.hotkey) hotkey = s.hotkey;
   } catch {}
 

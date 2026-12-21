@@ -5,6 +5,7 @@
 import { existsSync } from "node:fs";
 import { join, normalize } from "node:path";
 import { runAction, validateAction } from "./actions";
+import { TicketStore, ensureToken, safeEqual } from "./auth";
 import { installLogCapture } from "./logging";
 import { AgentTasks, runChat } from "./agent";
 import { BriefingService } from "./briefing";
@@ -52,6 +53,10 @@ import { TaskService } from "./task";
 import { WorkflowService, WorkflowStore } from "./workflows";
 
 const VERSION = "0.1.0";
+/** Yerel token dosyadan okunur/üretilir; süreç yaşamı boyunca sabit kalır. */
+const TOKEN = ensureToken(DATA_DIR);
+registerSecret(TOKEN); // log/audit/chat redact'inde birebir maskelenir
+const tickets = new TicketStore(Number(process.env.YAREN_EVENT_TICKET_TTL_MS) || undefined);
 const db = openDb();
 const memory = new MemoryStore(memoryPath());
 /** İş akışı hafızası: başarılı run_task zincirlerinden öğrenilen tarifler (DATA_DIR/workflows.json). */
@@ -423,8 +428,11 @@ function guard(req: Request): Response | null {
   if (!ALLOWED_HOSTS.has(host)) return bad("Yerel olmayan host reddedildi", 403);
   const origin = req.headers.get("origin");
   if (origin && !ALLOWED_ORIGINS.has(origin)) return bad("Köken reddedildi", 403);
-  // Gövdeli istekler JSON olmalı (basit cross-origin form POST'u engellenir).
-  // DELETE gövdesiz gelir; köken/host kontrolleri yukarıda yine uygulanır.
+  return null;
+}
+
+/** Gövdeli istekler JSON olmalı (basit cross-origin form POST'u engellenir). Auth'tan sonra çağrılır. */
+function guardBody(req: Request): Response | null {
   if (!["GET", "HEAD", "OPTIONS", "DELETE"].includes(req.method)) {
     const ct = req.headers.get("content-type") ?? "";
     // Tek istisna: ses kaydı ham ikili gelir.
@@ -432,6 +440,29 @@ function guard(req: Request): Response | null {
     if (!ct.includes("application/json") && !isVoice) return bad("Content-Type application/json olmalı", 415);
   }
   return null;
+}
+
+/* ---------- kimlik doğrulama: Authorization: Bearer <token> (tek istisna GET /health) ---------- */
+const yetkiYok = () =>
+  new Response(JSON.stringify({ error: "yetki yok" }), {
+    status: 401,
+    headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" },
+  });
+
+function bearerToken(req: Request): string | null {
+  const h = (req.headers.get("authorization") ?? "").trim();
+  const m = /^Bearer\s+(.+)$/i.exec(h);
+  return m ? m[1].trim() : null;
+}
+
+function authorized(req: Request, url: URL, ticketAllowed: boolean): boolean {
+  const b = bearerToken(req);
+  if (b && safeEqual(b, TOKEN)) return true;
+  if (ticketAllowed) {
+    const t = url.searchParams.get("ticket");
+    if (t && tickets.consume(t)) return true;
+  }
+  return false;
 }
 
 /* ---------- ayarlar ---------- */
@@ -503,7 +534,10 @@ async function selectedStatus(timeoutMs = 1500) {
   }
 }
 
-on("GET", "/health", async () => {
+on("GET", "/health", () => json({ ok: true }));
+
+/** Ayrıntılı durum (token ister): eski /health gövdesi. */
+on("GET", "/status", async () => {
   const [sel, ydo] = await Promise.all([selectedStatus(800), ydotoolStatus()]);
   const anyModel = sel.up && sel.models.length > 0;
   const providers = [{ id: sel.id, label: sel.label, up: sel.up, models: sel.models.length, error: sel.error, selected: true, remote: sel.remote }];
@@ -524,6 +558,9 @@ on("GET", "/health", async () => {
     worktree_root: WORKTREE_ROOT,
   });
 });
+
+/* ---- SSE ticket: EventSource/başlık gönderemeyen istemciler için 30 sn geçerli, tek kullanımlık ---- */
+on("POST", "/events/ticket", () => json(tickets.issue()));
 
 on("GET", "/events", () => {
   let sub: ((ev: string, data: unknown) => void) | null = null;
@@ -1224,7 +1261,14 @@ export function start(port = PORT) {
       const denied = guard(req);
       if (denied) return denied;
       const wsm = url.pathname.match(/^\/terminal\/([^/]+)$/);
-      if (wsm && req.headers.get("upgrade")?.toLowerCase() === "websocket") {
+      const isWs = !!wsm && req.headers.get("upgrade")?.toLowerCase() === "websocket";
+      const isHealth = req.method === "GET" && url.pathname === "/health";
+      // Ticket yalnızca SSE (/events) ve WebSocket yükseltmesinde kabul edilir; diğer uçlar Bearer ister.
+      const ticketAllowed = (req.method === "GET" && url.pathname === "/events") || isWs;
+      if (!isHealth && !authorized(req, url, ticketAllowed)) return yetkiYok();
+      const bodyDenied = guardBody(req);
+      if (bodyDenied) return bodyDenied;
+      if (isWs) {
         if (!pty.has(wsm[1])) return bad("Terminal yok", 404);
         return srv.upgrade(req, { data: { term: wsm[1] } }) ? undefined : bad("WS yükseltme başarısız", 400);
       }

@@ -68,7 +68,7 @@ describe("Kabul: zamanlanmış görev — canlı izinsiz başlamaz", () => {
       expect(msgs.some((m) => m.role === "user" && m.meta?.origin === "schedule")).toBe(true);
       expect(msgs.some((m) => m.content.startsWith("Dry-run planı"))).toBe(true);
       expect(ydo.realInput().length).toBe(before); // fare oynamadı
-      expect((await (await fetch(`${d.base}/health`)).json()).live).toBe(false);
+      expect((await (await fetch(`${d.base}/status`)).json()).live).toBe(false);
       expect(d.audit().some((a) => a.eylem === "zamanlama" && a.sonuc.startsWith("başlatıldı"))).toBe(true);
       expect(d.audit().some((a) => a.eylem === "click" && a.karar === "dry_run")).toBe(true);
     } finally {

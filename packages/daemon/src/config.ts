@@ -10,6 +10,8 @@ export const PORT = Number(process.env.YAREN_PORT || 4096);
 export const DATA_DIR = process.env.YAREN_DATA_DIR || join(HOME, ".local/share/yaren-linux-dive");
 export const WORKTREE_ROOT = process.env.YAREN_WORKTREE_ROOT || join(HOME, "Yaren-Worktrees");
 export const DB_PATH = join(DATA_DIR, "dive.db");
+/** Yerel daemon token'ı (32 bayt hex, izin 0600). Log/cevaba asla yazılmaz. */
+export const TOKEN_PATH = join(DATA_DIR, "token");
 export const AUDIT_PATH = join(DATA_DIR, "audit.log");
 export const MCP_CONFIG = join(DATA_DIR, "mcp.json");
 export const SKILLS_DIR = join(DATA_DIR, "skills");

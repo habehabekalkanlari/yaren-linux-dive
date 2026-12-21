@@ -11,8 +11,8 @@ describe("Kabul: Ollama kapalıyken", () => {
   });
   afterAll(() => d.stop());
 
-  test("/health çökmez ve 'Model yok' der", async () => {
-    const h = await (await fetch(`${d.base}/health`)).json();
+  test("/status çökmez ve 'Model yok' der", async () => {
+    const h = await (await fetch(`${d.base}/status`)).json();
     expect(h.ok).toBe(true);
     expect(h.model).toBe("Model yok");
     expect(h.providers.every((p: any) => !p.up)).toBe(true);
@@ -55,7 +55,7 @@ describe("Kabul: dry-run ve izin kartı", () => {
 
   test("canlı mod onaysız açılamaz", async () => {
     expect((await post(d.base, "/live", { on: true })).status).toBe(403);
-    expect((await (await fetch(`${d.base}/health`)).json()).live).toBe(false);
+    expect((await (await fetch(`${d.base}/status`)).json()).live).toBe(false);
   });
 
   test("Reddet → click çalışmaz ve audit.log'a düşer", async () => {

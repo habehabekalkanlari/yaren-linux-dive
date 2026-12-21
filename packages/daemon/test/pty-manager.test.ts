@@ -12,7 +12,8 @@ const PORTS = (p: number): [number, number, number] => [p, p + 1, p + 2];
 /** WS terminale bağlan: çıktıyı zaman damgalı topla. */
 async function openTerm(base: string, cwd?: string) {
   const { id } = await (await post(base, "/terminal/create", { cols: 80, rows: 24, cwd })).json();
-  const ws = new WebSocket(`${base.replace("http", "ws")}/terminal/${id}`);
+  const { ticket } = await (await post(base, "/events/ticket", {})).json();
+  const ws = new WebSocket(`${base.replace("http", "ws")}/terminal/${id}?ticket=${encodeURIComponent(ticket)}`);
   ws.binaryType = "arraybuffer";
   let out = "";
   const chunks: { t: number; text: string }[] = [];

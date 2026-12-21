@@ -3,6 +3,7 @@
 // Portal reddederse yedek: KDE özel kısayolu `yaren-linux-dive --toggle-hud` çalıştırır
 // (tek örnek kilidi ikinci süreci ana sürece yönlendirir).
 import { BrowserWindow, globalShortcut, screen } from "electron";
+import { daemonFetch } from "./daemon-boot.mjs";
 
 const HUD_W = 760;
 const HUD_H = 262; // başlık + görev satırı + Son görev + 3 adım
@@ -85,7 +86,7 @@ export class QuakeHud {
     // Odak HUD'a geçmeden önce kullanıcının penceresini daemon'a hatırlat (en fazla 600ms bekle)
     if (!wasOpen) {
       await Promise.race([
-        fetch("http://127.0.0.1:4096/window/remember", {
+        daemonFetch("/window/remember", {
           method: "POST",
           headers: { "content-type": "application/json" },
           body: "{}",

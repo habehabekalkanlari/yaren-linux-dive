@@ -4,6 +4,35 @@ import { join } from "node:path";
 
 export const ROOT = join(import.meta.dir, "../../..");
 
+/** Gerçek fetch (otomatik token eklemez) — tokensız/yanlış token testleri için. */
+export const rawFetch: typeof fetch = globalThis.fetch.bind(globalThis);
+
+/** Test istemcisi token'ı kendi geçici veri dizinindeki dosyadan okur; daemon origin'ine otomatik ekler. */
+const tokensByOrigin = new Map<string, string>();
+const g = globalThis as any;
+if (!g.__yarenAuthFetch) {
+  g.__yarenAuthFetch = rawFetch;
+  globalThis.fetch = (async (input: any, init?: any) => {
+    try {
+      const rawUrl = typeof input === "string" ? input : input instanceof URL ? input.href : input?.url;
+      if (rawUrl) {
+        const origin = new URL(rawUrl).origin;
+        const token = tokensByOrigin.get(origin);
+        const headers =
+          init?.headers instanceof Headers
+            ? init.headers
+            : new Headers(init?.headers ?? (typeof Request !== "undefined" && input instanceof Request ? input.headers : undefined));
+        if (token && !headers.has("authorization")) {
+          headers.set("authorization", `Bearer ${token}`);
+          if (input instanceof Request && init === undefined) input = new Request(input, { headers });
+          else init = { ...(init ?? {}), headers };
+        }
+      }
+    } catch {}
+    return rawFetch(input, init);
+  }) as typeof fetch;
+}
+
 /** Daemon'u yalıtılmış veri dizini ve test portlarıyla ayrı süreçte başlat. */
 export async function startDaemon(opts: { port: number; providerPorts: [number, number, number]; env?: Record<string, string> }) {
   const data = opts.env?.YAREN_DATA_DIR ?? mkdtempSync(join(tmpdir(), "yaren-test-"));
@@ -28,13 +57,25 @@ export async function startDaemon(opts: { port: number; providerPorts: [number, 
     },
   });
   const base = `http://127.0.0.1:${opts.port}`;
+  const origin = new URL(base).origin;
+  const tokenFile = join(data, "token");
+  let token = "";
   let ready = false;
   for (let i = 0; i < 80 && !ready; i++) {
-    // Portta BAŞKA bir daemon (ör. önceki testten artakalan) olabilir: data_dir eşleşmeli
-    try {
-      const r = await fetch(`${base}/health`);
-      if (r.ok && (await r.json()).data_dir === data) ready = true;
-    } catch {}
+    // Token dosyası daemon ilk açılışta üretilir; test istemcisi oradan okur.
+    if (!token && existsSync(tokenFile)) {
+      try {
+        token = readFileSync(tokenFile, "utf8").trim();
+      } catch {}
+      if (token) tokensByOrigin.set(origin, token);
+    }
+    // Tokenlı istek başarılıysa bu, aradığımız veri dizinindeki daemon'dur (başka daemon 401 döner).
+    if (token) {
+      try {
+        const r = await fetch(`${base}/sessions`, { headers: { authorization: `Bearer ${token}` } });
+        if (r.ok) ready = true;
+      } catch {}
+    }
     if (!ready) await Bun.sleep(100);
   }
   if (!ready) {
@@ -45,11 +86,13 @@ export async function startDaemon(opts: { port: number; providerPorts: [number, 
   return {
     base,
     data,
+    token,
     worktreeRoot,
     proc,
     async stop() {
       proc.kill();
       await proc.exited;
+      if (tokensByOrigin.get(origin) === token) tokensByOrigin.delete(origin);
     },
     audit(): any[] {
       const f = join(data, "audit.log");

@@ -7,6 +7,7 @@
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { readFileSync } from "node:fs";
 import { connect } from "node:net";
 import { execFileSync } from "node:child_process";
 import { Database } from "bun:sqlite";
@@ -23,12 +24,25 @@ const PROVIDER_PORTS = [
   { label: "llama-server", port: providerPorts[2] },
 ];
 
+/** Yerel token dosyasından okur (CLI istemcisi); yoksa boş. Loga yazılmaz. */
+function readDaemonToken(): string {
+  try {
+    return readFileSync(join(DATA_DIR, "token"), "utf8").trim();
+  } catch {
+    return "";
+  }
+}
+
 /** 127.0.0.1'e GET; 1 sn zaman aşımı. Sadece 127.0.0.1 kabul edilir. */
 async function getJson(url: string): Promise<{ ok: true; data: any } | { ok: false }> {
   const u = new URL(url);
   if (u.hostname !== HOST) return { ok: false };
   try {
-    const res = await fetch(u, { signal: AbortSignal.timeout(TIMEOUT_MS) });
+    const token = readDaemonToken();
+    const res = await fetch(u, {
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+      headers: token ? { authorization: `Bearer ${token}` } : undefined,
+    });
     if (!res.ok) return { ok: false };
     return { ok: true, data: await res.json() };
   } catch {

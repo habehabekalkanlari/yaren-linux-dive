@@ -104,7 +104,17 @@ export function subscribe(onEvent: SseHandler, onStatus: (up: boolean) => void) 
     while (!stopped) {
       ctrl = new AbortController();
       try {
-        const r = await fetch(BASE + "/events", { signal: ctrl.signal });
+        // EventSource başlık gönderemez: tokenlı POST /events/ticket → tek kullanımlık kısa ömürlü ticket.
+        const tr = await fetch(BASE + "/events/ticket", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: "{}",
+          signal: ctrl.signal,
+        });
+        if (!tr.ok) throw new Error();
+        const { ticket } = (await tr.json()) as { ticket?: string };
+        if (!ticket) throw new Error();
+        const r = await fetch(BASE + "/events?ticket=" + encodeURIComponent(ticket), { signal: ctrl.signal });
         if (!r.ok || !r.body) throw new Error();
         onStatus(true);
         await readSse(r.body, onEvent, ctrl.signal);

@@ -94,7 +94,9 @@ export default function TerminalPane() {
         const r = await api<{ id: string; cwd: string }>("/terminal/create", { body: { cwd, cols: term.cols, rows: term.rows } });
         if (disposed) return void api(`/terminal/${r.id}`, { method: "DELETE" }).catch(() => {});
         id = r.id;
-        const socket = new WebSocket(`${WS_BASE}/terminal/${r.id}`);
+        const { ticket } = await api<{ ticket: string }>("/events/ticket", { method: "POST", body: {} });
+        if (disposed) return void api(`/terminal/${id}`, { method: "DELETE" }).catch(() => {});
+        const socket = new WebSocket(`${WS_BASE}/terminal/${r.id}?ticket=${encodeURIComponent(ticket)}`);
         ws = socket;
         socket.binaryType = "arraybuffer";
         let opened = false;

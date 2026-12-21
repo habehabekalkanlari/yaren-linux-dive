@@ -1,6 +1,7 @@
 import { audit } from "./audit";
 import { guideAgentSpeechText, runGuideFlow, type GuideResult } from "./guide";
 import type { PressServiceLike } from "./press";
+import type { TypeServiceLike } from "./type";
 import {
   execInput,
   inputCommandText,
@@ -28,7 +29,8 @@ export type Action =
   | { action: "file_write"; path: string; content: string }
   | { action: "mcp"; server: string; tool: string; args?: unknown }
   | { action: "guide_element"; query: string }
-  | { action: "press_element"; query: string };
+  | { action: "press_element"; query: string }
+  | { action: "type_element"; query: string; text: string; enter?: boolean };
 
 /**
  * Koordinat uzayı — TEK KAYNAK. Model eyleme ne yazdıysa sistem onu uygular, çift çeviri yapmaz:
@@ -60,6 +62,7 @@ export type ActionCtx = {
   guide?: (query: string) => Promise<{ result: GuideResult; speech: string }>; // Guide akışı (lookup + overlay + ses)
   speak?: (text: string) => void; // sesli geri bildirim (TTS)
   press?: PressServiceLike; // press_element: Guide + onay sorusu + bekleyen onay
+  type?: TypeServiceLike; // type_element: Guide + onay sorusu + EditableText yazma
 };
 
 export function validateAction(raw: any): Action | null {
@@ -92,6 +95,12 @@ export function validateAction(raw: any): Action | null {
       return typeof raw.query === "string" && raw.query.trim() ? { action: "guide_element", query: raw.query.trim().slice(0, 200) } : null;
     case "press_element":
       return typeof raw.query === "string" && raw.query.trim() ? { action: "press_element", query: raw.query.trim().slice(0, 200) } : null;
+    case "type_element": {
+      if (typeof raw.query !== "string" || !raw.query.trim()) return null;
+      if (typeof raw.text !== "string" || raw.text.length === 0 || raw.text.length > 5000) return null;
+      const base = { action: "type_element" as const, query: raw.query.trim().slice(0, 200), text: raw.text };
+      return raw.enter === true ? { ...base, enter: true } : base;
+    }
   }
   return null;
 }
@@ -143,6 +152,28 @@ export async function runAction(a: Action, ctx: ActionCtx): Promise<ActionResult
         return { status: "denied", message: r.message };
       }
       // Onay sorusu sohbete + sesli gider; basma kullanıcı yanıtına kadar beklemede.
+      ctx.step?.(r.message, "confirm");
+      ctx.speak?.(r.message);
+      return { status: "proposed", message: r.message, output: r.output };
+    } catch (e: any) {
+      return { status: "error", message: String(e?.message ?? e) };
+    }
+  }
+  if (a.action === "type_element") {
+    if (!ctx.type) return { status: "error", message: "Yazma servisi hazır değil" };
+    try {
+      const r = await ctx.type.request(a.query, a.text, a.enter === true, ctx.session ?? null);
+      if (r.status === "not_found") {
+        ctx.step?.(r.message, "deny");
+        ctx.speak?.(r.message);
+        return { status: "error", message: r.message };
+      }
+      if (r.status === "not_writable") {
+        ctx.step?.(r.message, "deny");
+        ctx.speak?.(r.message);
+        return { status: "denied", message: r.message };
+      }
+      // Onay sorusu sohbete + sesli gider; yazma kullanıcı yanıtına kadar beklemede.
       ctx.step?.(r.message, "confirm");
       ctx.speak?.(r.message);
       return { status: "proposed", message: r.message, output: r.output };
@@ -288,6 +319,12 @@ export function describe(a: Action): { kind: ActionKind; summary: string; detail
       return { kind: "info" as ActionKind, summary: `Ekranda göster: ${a.query}`, detail: a.query };
     case "press_element":
       return { kind: "info" as ActionKind, summary: `Ekrandaki öğeye bas: ${a.query}`, detail: a.query };
+    case "type_element":
+      return {
+        kind: "info" as ActionKind,
+        summary: `Ekrandaki alana yaz: ${a.query}`,
+        detail: `${a.query}: ${a.text.slice(0, 200)}${a.enter ? " [Enter]" : ""}`,
+      };
     case "mcp":
       return { kind: "mcp", summary: `MCP aracı: ${a.server}/${a.tool}`, detail: JSON.stringify(a.args ?? {}, null, 2).slice(0, 2000) };
   }

@@ -6,7 +6,7 @@ import { audit } from "./audit";
 import { parseComposer, SLASH_COMMANDS } from "./composer";
 import { captureScreen, readScreenGeometry, type Capture, type ScreenGeometry } from "./desktop";
 import { formatContextForPrompt, sniffContext, type ContextPayload } from "./context-sniffer";
-import { hasExplicitCoords, needsScreenFor, extractGuideQuery, extractPressQuery } from "./intent";
+import { hasExplicitCoords, needsScreenFor, extractGuideQuery, extractPressQuery, extractTypeIntent, type TypeIntent } from "./intent";
 import { parseReasoningMode, REASONING_DIRECTIVE, ThinkSplitter, type ReasoningMode } from "./reasoning";
 import { isExplicitRoutineSendAuthorized } from "./safety";
 import { estimateTokens, NoModelError, resolveModel, streamChat, type ChatMsg } from "./models";
@@ -19,6 +19,7 @@ import type { ActiveProvider } from "./providers";
 import type { Sessions } from "./sessions";
 import type { GuideResult } from "./guide";
 import type { PressServiceLike } from "./press";
+import type { TypeServiceLike } from "./type";
 
 export type Emit = (event: string, data: unknown) => void;
 
@@ -38,6 +39,7 @@ function systemPrompt(o: {
   guideQuery?: string | null;
   guideBlocked?: boolean;
   pressQuery?: string | null;
+  typeIntent?: TypeIntent | null;
 }) {
   return [
     "Sen Yaren'sin: kullanıcının Linux (KDE Plasma, Wayland) masaüstünde çalışan, tamamen yerel bir ajan. Türkçe cevap ver, kısa ve net ol.",
@@ -66,6 +68,7 @@ function systemPrompt(o: {
     '{"action":"file_write","path":"src/a.ts","content":"..."}',
     '{"action":"guide_element","query":"Close Tab"}',
     '{"action":"press_element","query":"Yeni sohbet"}',
+    '{"action":"type_element","query":"Arama","text":"kediler"}',
     "Guide aracı (guide_element): Ekrandaki bir öğeyi bulup işaret etmek için kullanılır; tıklama yapmaz. Kullanıcı \"Close Tab nerede\", \"Yeni sohbet nerede abi\", \"Close Tab'ı göster\" gibi EKRANDAKİ bir öğeyi sorarsa SADECE {\"action\":\"guide_element\",\"query\":\"<öğe adı>\"} bloğunu yaz. \"nerede\" geçen her cümlede çağırma (ör. \"ev nerede\", \"hava durumu nerede\" guide değildir). Bulunursa \"<ad> burada abi.\", bulunamazsa \"Bulamadım abi, ekranda göremiyorum.\" de; tooBroad/noCoords durumunda aracın verdiği mevcut metni koru.",
     ...(o.guideQuery
       ? [`Kullanıcı ekrandaki bir öğeyi soruyor: "${o.guideQuery}". Bu istek için guide_element aracını kullan: {"action":"guide_element","query":${JSON.stringify(o.guideQuery)}}`]
@@ -74,6 +77,10 @@ function systemPrompt(o: {
     "Basma aracı (press_element): Ekrandaki basılabilir öğeye (button, menu item, link, check box, tab, list item) AT-SPI Action ile basar; fare/klavye kullanmaz, koordinat tıklaması yapmaz. Önce Guide ile bulur ve işaretler, onay sorusunu araç kullanıcıya sorar (sohbet + sesli) ve 30 saniye bekler. Kullanıcı \"Yeni sohbet'e bas\", \"Yenile düğmesine bas\", \"Ayarlar'ı aç\", \"Close Tab'a tıkla\" gibi bir şey derse SADECE {\"action\":\"press_element\",\"query\":\"<öğe adı>\"} bloğunu yaz; onay sorusunu kendin sorma, click/mouse_move kullanma. Kullanıcı \"X nerede\" diye sorarsa guide_element kullan.",
     ...(o.pressQuery
       ? [`Kullanıcı ekrandaki bir öğeye basmak/tıklamak istiyor: \"${o.pressQuery}\". Bu istek için press_element aracını kullan: {\"action\":\"press_element\",\"query\":${JSON.stringify(o.pressQuery)}}. Fare/klavye/click kullanma; onay sorusunu araç sorar.`]
+      : []),
+    "Yazma aracı (type_element): Ekrandaki yazılabilir alana (text, entry, text entry, combo box) AT-SPI EditableText.SetTextContents ile yazar; klavye/fare kullanmaz, koordinat tıklaması yapmaz. Şifre alanlarına ASLA yazar/okur/işaretlemez. Önce Guide ile bulur ve işaretler, onay sorusunu araç kullanıcıya sorar (sohbet + sesli) ve 30 saniye bekler. Varsayılan olarak alandaki mevcut içeriği silip verilen metni yazar. Kullanıcı \"X'e şunu yaz: ...\", \"Arama kutusuna kediler yaz\" gibi bir şey derse SADECE {\"action\":\"type_element\",\"query\":\"<alan adı>\",\"text\":\"<yazılacak metin>\"} bloğunu yaz; onay sorusunu kendin sorma. Kullanıcı açıkça Enter'a da basılmasını isterse (\"... yaz ve enter'a bas\") aynı eyleme \"enter\":true ekle; aksi halde ASLA ekleme. Kullanıcı \"X nerede\" diye sorarsa guide_element, \"X'e bas\" derse press_element kullan.",
+    ...(o.typeIntent
+      ? [`Kullanıcı ekrandaki bir alana yazmak istiyor: "${o.typeIntent.query}" alanına ${JSON.stringify(o.typeIntent.text)}${o.typeIntent.enter ? " yazıp Enter'a basılmasını istiyor" : " yazılmasını istiyor"}. Bu istek için type_element aracını kullan: {"action":"type_element","query":${JSON.stringify(o.typeIntent.query)},"text":${JSON.stringify(o.typeIntent.text)}${o.typeIntent.enter ? ',"enter":true' : ""}}. Fare/klavye kullanma; onay sorusunu araç sorar.`]
       : []),
     "Her eylem kullanıcının izin kartından geçer; ~/.config, ~/.ssh, ~/.gnupg ve .env dosyaları yasaktır.",
     "file_write dosyaya hemen yazmaz: kullanıcıya diff olarak gösterilir, o Kabul Et derse yazılır. Dosyanın TAM yeni içeriğini ver.",
@@ -138,6 +145,8 @@ export type Deps = {
   guide?: (query: string) => Promise<{ result: GuideResult; speech: string }>;
   /** press_element servisi (onay bekleyen iş + AT-SPI basma) ve sesli geri bildirim. */
   press?: PressServiceLike;
+  /** type_element servisi (onay bekleyen iş + AT-SPI EditableText yazma). */
+  type?: TypeServiceLike;
   speak?: (text: string) => void;
 };
 type Req = { session: string; text: string; capture?: boolean; origin?: "voice" | "schedule" | "multi"; reasoning?: unknown };
@@ -190,6 +199,16 @@ export async function runChat(deps: Deps, req: Req, emit: Emit, signal: AbortSig
   if (req.origin === "schedule") step(`Zamanlanmış görev başladı (dry-run; ${sec.liveMode ? "canlı mod açık ama her eylem izin kartı bekler" : "fare/klavye oynamaz"})`, "info");
   for (const f of parsed.files) step(f.content !== null ? `@${f.path} eklendi` : `@${f.path} eklenmedi: ${f.error}`, f.content !== null ? "file" : "deny");
   for (const sk of parsed.skills) step(sk.content ? `$${sk.name} becerisi yüklendi` : `$${sk.name} becerisi bulunamadı`, "skill");
+
+  // Bekleyen type_element onayı: "yaz/evet/onayla" veya "yok/vazgeç/Esc" ise model beklemeden uygula.
+  if (parsed.text && deps.type) {
+    const handled = await deps.type.reply(s.id, parsed.text);
+    if (handled) {
+      step(handled.message, handled.outcome === "approved" ? "action" : "deny");
+      deps.speak?.(handled.message);
+      return emit("done", { reason: "type" });
+    }
+  }
 
   // Bekleyen press_element onayı: "bas/evet/onayla" veya "yok/vazgeç/Esc" ise model beklemeden uygula.
   if (parsed.text && deps.press) {
@@ -245,9 +264,10 @@ async function converse(o: {
   let cap: Capture | null = null;
   // "Kapat'a bas" gibi ekranda öğe bulmayı gerektiren isteklerde koordinat sorulmaz: önce ekranı al (otomatik).
   // Kullanıcı koordinat verdiyse (ör. "100,200'e tıkla") ekran görüntüsü gerekmez.
-  // press_element niyetinde ekran görüntüsüne gerek yok: AT-SPI Action kullanılır.
-  const pressQuery = extractPressQuery(parsed.text);
-  const requireSight = !pressQuery && needsScreenFor(parsed.text) && !hasExplicitCoords(parsed.text);
+  // press_element/type_element niyetinde ekran görüntüsüne gerek yok: AT-SPI Action/EditableText kullanılır.
+  const typeIntent = extractTypeIntent(parsed.text);
+  const pressQuery = typeIntent ? null : extractPressQuery(parsed.text);
+  const requireSight = !pressQuery && !typeIntent && needsScreenFor(parsed.text) && !hasExplicitCoords(parsed.text);
   const autoCapture = requireSight && !o.wantCapture;
   const wantsShot = o.wantCapture || autoCapture;
   if (wantsShot && !chosen.provider.allowImages) {
@@ -265,7 +285,7 @@ async function converse(o: {
   }
 
   const fileCtx = parsed.files.filter((f) => f.content).map((f) => `\n--- @${f.path} ---\n${f.content}`).join("");
-  const guideQuery = pressQuery ? null : extractGuideQuery(parsed.text);
+  const guideQuery = pressQuery || typeIntent ? null : extractGuideQuery(parsed.text);
   const guideBlocked = !guideQuery && /\b(nerede|göster|goster)\b/iu.test(parsed.text);
   const sys = systemPrompt({
     goal: s.goal,
@@ -280,6 +300,7 @@ async function converse(o: {
     guideQuery,
     guideBlocked,
     pressQuery,
+    typeIntent,
   });
   const history: ChatMsg[] = [];
   let budget = HISTORY_BUDGET - estimateTokens(sys + fileCtx);
@@ -424,6 +445,7 @@ async function converse(o: {
         routineSendAuthorized,
         guide: deps.guide,
         press: deps.press,
+        type: deps.type,
         speak: deps.speak,
       });
       if (r.status === "proposed") {
@@ -435,7 +457,7 @@ async function converse(o: {
       else if (r.status === "denied") step(r.message, "deny");
       emit("action", { action: a, result: r });
       results.push(
-        a.action === "guide_element" || a.action === "press_element"
+        a.action === "guide_element" || a.action === "press_element" || a.action === "type_element"
           ? `${a.action}: ${r.status} — ${r.message}${r.output ? `\n${r.output.slice(0, 2000)}` : ""}\nKullanıcıya kısa cevap olarak aynen şunu söyle: ${r.message}`
           : `${a.action}: ${r.status} — ${r.message}${r.output ? `\n${r.output.slice(0, 2000)}` : ""}`,
       );

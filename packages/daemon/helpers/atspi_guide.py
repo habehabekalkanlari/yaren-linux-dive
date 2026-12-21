@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
 """
-Yaren Guide — AT-SPI erişilebilirlik ağacını SADECE OKUR.
+Yaren Guide — AT-SPI erişilebilirlik ağacını SADECE OKUR; isteğe bağlı yazar.
 
 - pyatspi bu makinede yok; org.a11y.Bus + org.a11y.atspi üzerinden Gio D-Bus (gdbus'un
   kullandığı aynı D-Bus API) ile taranır.
 - Şifre alanlarına (password/password text) rol aşamasında dokunulur ve Name/Description
   dahil hiçbir özelliği okunmadan atlanır.
-- Tıklama / tuş / fare kodu yoktur; yalnızca öğe adı, rolü ve ekran dikdörtgeni döner.
+- --press: yalnızca Action.DoAction (press/click/activate) çağırır.
+- --type: yalnızca yazılabilir alana (text/entry/text entry/combo box, şifre hariç)
+  org.a11y.atspi.EditableText.SetTextContents ile yazar; klavye/fare taklidi yoktur.
+  Ardından Text.GetText ile geri okur. --enter verilirse Action "activate/enter" çağırır.
+- Varsayılan mod yalnızca öğe adı, rolü ve ekran dikdörtgeni döner.
 """
 import json
 import sys
@@ -18,7 +22,10 @@ MAX_DEPTH = 25
 CALL_TIMEOUT_MS = 500
 DEADLINE_SECONDS = 5.0
 PRESS_DEADLINE_SECONDS = 8.0
+TYPE_DEADLINE_SECONDS = 9.0
 ACTION_IFACE = "org.a11y.atspi.Action"
+EDITABLE_IFACE = "org.a11y.atspi.EditableText"
+TEXT_IFACE = "org.a11y.atspi.Text"
 # Yalnızca basılabilir roller (şifre alanları hiçbir zaman basılmaz).
 PRESSABLE_ROLES = (
     "push button", "button", "toggle button", "menu item", "link",
@@ -26,6 +33,10 @@ PRESSABLE_ROLES = (
 )
 # Aksiyon adı kontrolü: 'action 0' körlemesine çağrılmaz.
 PRESS_ACTION_NAMES = ("press", "click", "activate")
+# Yalnızca yazılabilir roller (şifre alanları hiçbir zaman yazılmaz).
+WRITABLE_ROLES = ("text", "entry", "text entry", "combo box")
+# Enter yalnızca açıkça istendiğinde ve yalnızca bu adlı aksiyonla çağrılır.
+ENTER_ACTION_NAMES = ("activate", "enter", "return")
 
 
 def norm_tr(s: str) -> str:
@@ -45,11 +56,20 @@ def parse_cli(argv):
     query = ""
     want_name = ""
     want_role = ""
+    type_text = ""
+    want_enter = False
     i = 0
     while i < len(argv):
         a = argv[i]
         if a == "--press":
             mode = "press"
+        elif a == "--type":
+            mode = "type"
+        elif a == "--text" and i + 1 < len(argv):
+            i += 1
+            type_text = argv[i]
+        elif a == "--enter":
+            want_enter = True
         elif a == "--name" and i + 1 < len(argv):
             i += 1
             want_name = argv[i]
@@ -63,12 +83,13 @@ def parse_cli(argv):
         elif not query and not a.startswith("--"):
             query = a
         i += 1
-    return mode, query, want_name, want_role
+    return mode, query, want_name, want_role, type_text, want_enter
 
 
 def main() -> int:
-    mode, query, want_name, want_role = parse_cli(sys.argv[1:])
+    mode, query, want_name, want_role, type_text, want_enter = parse_cli(sys.argv[1:])
     press_mode = mode == "press"
+    type_mode = mode == "type"
     try:
         import gi
         gi.require_version("Gio", "2.0")
@@ -77,7 +98,9 @@ def main() -> int:
         print(json.dumps({"ok": False, "error": f"python3-gi/Gio yok ({e})"}, ensure_ascii=False))
         return 0
 
-    deadline = time.monotonic() + (PRESS_DEADLINE_SECONDS if press_mode else DEADLINE_SECONDS)
+    deadline = time.monotonic() + (
+        PRESS_DEADLINE_SECONDS if press_mode else TYPE_DEADLINE_SECONDS if type_mode else DEADLINE_SECONDS
+    )
     try:
         session = Gio.bus_get_sync(Gio.BusType.SESSION, None)
         addr_r = session.call_sync(
@@ -120,6 +143,25 @@ def main() -> int:
             ).unpack()
         except Exception:
             return None
+
+    def call_try(dest, path, iface, method, params=None, ret_type=None):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return None, "deadline"
+        try:
+            return conn.call_sync(
+                dest,
+                path,
+                iface,
+                method,
+                params,
+                GLib.VariantType.new(ret_type) if ret_type else None,
+                Gio.DBusCallFlags.NONE,
+                min(CALL_TIMEOUT_MS, int(max(1, remaining * 1000))),
+                None,
+            ).unpack(), None
+        except Exception as e:
+            return None, str(e)
 
     def get_prop(dest, path, prop):
         r = call(
@@ -268,7 +310,8 @@ def main() -> int:
 
     def walk(dest, path, depth, ancestors=()):
         nonlocal count
-        if depth > MAX_DEPTH or count >= MAX_NODES or time.monotonic() > deadline:
+        node_limit = 2500 if type_mode else MAX_NODES
+        if depth > MAX_DEPTH or count >= node_limit or time.monotonic() > deadline:
             return
         key = (dest, path)
         if key in visited or not dest or not path:
@@ -282,31 +325,33 @@ def main() -> int:
         if is_password_role(role):
             return
 
-        name = get_prop(dest, path, "Name")
-        desc = get_prop(dest, path, "Description")
         children_ancestors = ancestors + ({"dest": dest, "path": path, "role": role},)
-        if name or desc:
-            state = call(dest, path, "org.a11y.atspi.Accessible", "GetState", None, "(au)")
-            state = state[0] if state else None
-            if state_visible(state):
-                rect = extents(dest, path, role, ancestors)
-                if rect:
-                    x, y, w, h = rect
-                    if w > 0 and h > 0:
-                        item = {
-                            "name": name or "",
-                            "description": desc or "",
-                            "role": role or "",
-                            "x": x,
-                            "y": y,
-                            "width": w,
-                            "height": h,
-                        }
-                        if press_mode:
-                            item["_dest"] = dest
-                            item["_path"] = path
-                            item["_state"] = state
-                        nodes.append(item)
+        # --type modunda yalnızca yazılabilir rollerin isim/geometrisi okunur (hızlı tarama).
+        if not type_mode or norm_tr(role) in WRITABLE_ROLES:
+            name = get_prop(dest, path, "Name")
+            desc = get_prop(dest, path, "Description")
+            if name or desc:
+                state = call(dest, path, "org.a11y.atspi.Accessible", "GetState", None, "(au)")
+                state = state[0] if state else None
+                if state_visible(state):
+                    rect = extents(dest, path, role, ancestors)
+                    if rect:
+                        x, y, w, h = rect
+                        if w > 0 and h > 0:
+                            item = {
+                                "name": name or "",
+                                "description": desc or "",
+                                "role": role or "",
+                                "x": x,
+                                "y": y,
+                                "width": w,
+                                "height": h,
+                            }
+                            if press_mode or type_mode:
+                                item["_dest"] = dest
+                                item["_path"] = path
+                                item["_state"] = state
+                            nodes.append(item)
 
         kids = call(dest, path, "org.a11y.atspi.Accessible", "GetChildren", None, "(a(so))")
         if kids:
@@ -487,15 +532,163 @@ def main() -> int:
             "detail": detail,
         }
 
+    def action_index(dest, path, names):
+        n_actions = 0
+        n_r = call(
+            dest,
+            path,
+            "org.freedesktop.DBus.Properties",
+            "Get",
+            GLib.Variant("(ss)", (ACTION_IFACE, "NActions")),
+            "(v)",
+        )
+        if n_r and n_r[0] is not None:
+            try:
+                n_actions = int(n_r[0])
+            except Exception:
+                n_actions = 0
+        actions_list = None
+        if n_actions <= 0:
+            acts = call(dest, path, ACTION_IFACE, "GetActions", None, "(a(sss))")
+            if acts and isinstance(acts[0], (list, tuple)):
+                actions_list = acts[0]
+                n_actions = len(actions_list)
+        for idx in range(min(max(n_actions, 0), 32)):
+            aname = ""
+            nr = call(dest, path, ACTION_IFACE, "GetName", GLib.Variant("(i)", (idx,)), "(s)")
+            if nr and isinstance(nr[0], str):
+                aname = nr[0]
+            elif actions_list is not None and idx < len(actions_list):
+                row = actions_list[idx]
+                if isinstance(row, (list, tuple)) and row and isinstance(row[0], str):
+                    aname = row[0]
+            if norm_tr(aname) in names:
+                return idx, aname
+        return None, ""
+
+    def type_selected():
+        nonlocal deadline
+        q = norm_tr(query)
+        if not q:
+            return {"ok": True, "found": False, "written": False, "reason": "not_found"}
+        want_n = norm_tr(want_name)
+        want_r = norm_tr(want_role)
+        best = None
+        for n in nodes:
+            role = n.get("role", "")
+            if is_password_role(role) or norm_tr(role) not in WRITABLE_ROLES:
+                continue
+            name_n = norm_tr(n.get("name", ""))
+            desc_n = norm_tr(n.get("description", ""))
+            if not name_n and not desc_n:
+                continue
+            name_rank = rank_match(name_n, q)
+            desc_rank = rank_match(desc_n, q)
+            ranks = [v for v in (name_rank, (desc_rank + 3) if desc_rank is not None else None) if v is not None]
+            if not ranks:
+                continue
+            rank = min(ranks)
+            exact_bonus = 0
+            if want_n:
+                if name_n == want_n and (not want_r or norm_tr(role) == want_r):
+                    exact_bonus = -10
+                elif name_n != want_n:
+                    exact_bonus = 2
+            area = abs(int(n.get("width", 0)) * int(n.get("height", 0)))
+            key = (exact_bonus, rank, len(name_n), area)
+            if best is None or key < best[0]:
+                best = (key, n)
+        if best is None:
+            return {"ok": True, "found": False, "written": False, "reason": "not_found"}
+        node = best[1]
+        dest = node.get("_dest")
+        path = node.get("_path")
+        name = node.get("name", "")
+        role = node.get("role", "")
+        base = {"ok": True, "found": True, "name": name, "role": role}
+        if not dest or not path:
+            return {**base, "written": False, "reason": "not_found"}
+        if is_password_role(role) or norm_tr(role) not in WRITABLE_ROLES:
+            return {**base, "written": False, "reason": "not_writable"}
+
+        deadline = max(deadline, time.monotonic() + 5.0)
+        # Önce arayüz listesi: EditableText yoksa hiç yazmayı deneme.
+        ifs, if_err = call_try(dest, path, "org.a11y.atspi.Accessible", "GetInterfaces", None, "(as)")
+        if if_err is None and ifs and isinstance(ifs[0], (list, tuple)):
+            if EDITABLE_IFACE not in ifs[0]:
+                return {**base, "written": False, "reason": "no_editable_text"}
+
+        ret, err = call_try(dest, path, EDITABLE_IFACE, "SetTextContents", GLib.Variant("(s)", (type_text,)), "(b)")
+        if err is not None:
+            low = err.lower()
+            if any(
+                k in low
+                for k in (
+                    "unknownmethod", "unknowninterface", "unknownobject", "doesn't exist",
+                    "does not exist", "not implemented", "not supported", "editabletext",
+                )
+            ):
+                return {**base, "written": False, "reason": "no_editable_text", "detail": err[:200]}
+            return {**base, "written": False, "reason": "set_failed", "detail": err[:200]}
+        if not (ret and ret[0]):
+            return {**base, "written": False, "reason": "set_failed"}
+
+        # Yazıldıktan sonra geri oku ve karşılaştır (asla uydurma).
+        actual = None
+        verified = False
+        for params in (
+            GLib.Variant("(ii)", (0, -1)),
+            GLib.Variant("(ii)", (0, 1_000_000)),
+        ):
+            txt_r, txt_err = call_try(dest, path, TEXT_IFACE, "GetText", params, "(s)")
+            if txt_err is None and txt_r and isinstance(txt_r[0], str):
+                actual = txt_r[0]
+                verified = True
+                break
+        if not verified:
+            cnt_r, cnt_err = call_try(dest, path, TEXT_IFACE, "GetCharacterCount", None, "(i)")
+            if cnt_err is None and cnt_r and isinstance(cnt_r[0], (int, float)) and int(cnt_r[0]) >= 0:
+                txt_r, txt_err = call_try(
+                    dest, path, TEXT_IFACE, "GetText", GLib.Variant("(ii)", (0, int(cnt_r[0]))), "(s)"
+                )
+                if txt_err is None and txt_r and isinstance(txt_r[0], str):
+                    actual = txt_r[0]
+                    verified = True
+
+        out = {**base, "written": True, "verified": verified}
+        if verified:
+            out["actual"] = actual
+
+        if want_enter:
+            idx, aname = action_index(dest, path, ENTER_ACTION_NAMES)
+            if idx is None:
+                out["enter"] = {"pressed": False, "reason": "no_action"}
+            else:
+                eret, eerr = call_try(dest, path, ACTION_IFACE, "DoAction", GLib.Variant("(i)", (idx,)), "(b)")
+                if eerr is not None:
+                    out["enter"] = {"pressed": False, "reason": "do_action_failed", "action": aname}
+                else:
+                    pressed = bool(eret and eret[0])
+                    e = {"pressed": pressed, "action": aname}
+                    if not pressed:
+                        e["reason"] = "do_action_failed"
+                    out["enter"] = e
+        return out
+
     root_list = list(roots[0])
-    # Yaren (Electron) pencereleri önce taranır: ağacın sonunda kalıp süre dolmasın.
-    root_list.sort(key=lambda rp: 0 if (rp[0] and rp[1] and get_prop(rp[0], rp[1], "Name") == "electron") else 1)
+    # Yaren (Electron) pencereleri önce taranır; kalanlarda yeni açılan uygulamalar önce gelir.
+    electron_roots = [rp for rp in root_list if rp[0] and rp[1] and get_prop(rp[0], rp[1], "Name") == "electron"]
+    other_roots = [rp for rp in root_list if rp not in electron_roots]
+    root_list = electron_roots + list(reversed(other_roots))
     for dest, path in root_list:
         if dest and path:
             walk(dest, path, 0, ())
 
     if press_mode:
         print(json.dumps(press_selected(), ensure_ascii=False))
+        return 0
+    if type_mode:
+        print(json.dumps(type_selected(), ensure_ascii=False))
         return 0
 
     print(json.dumps({"ok": True, "query": query, "nodes": nodes}, ensure_ascii=False))

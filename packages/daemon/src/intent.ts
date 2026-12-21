@@ -96,3 +96,103 @@ export function extractPressQuery(text: string): string | null {
 export function isPressIntent(text: string): boolean {
   return extractPressQuery(text) !== null;
 }
+
+/* ---------------- type_element: ekrandaki alana yazma niyeti ---------------- */
+
+export type TypeIntent = { query: string; text: string; enter: boolean };
+
+/** Alan adı ekleri: "arama kutusuna", "notlar alanına", "girdisine" ... */
+const TYPE_FIELD_NOUN_TRAIL_RE =
+  /\s*(?:kutusu(?:na|nu|nun)?|kutusundaki|alan(?:ı|i)?(?:na|nı|ni)?|girdisi(?:ne|ni)?|input(?:u|una|unu)?|çubuğu(?:na|nu)?|satırı(?:na|nı)?)$/iu;
+
+/** Alan hedefi gibi görünen ifade mi? "Message Yaren'e", "Arama kutusuna", "Notlar alanına"... */
+function isFieldTargetPhrase(raw: string): boolean {
+  const t = String(raw ?? "").trim();
+  if (!t) return false;
+  if (/'[\p{L}]+$/u.test(t)) return true;
+  return TYPE_FIELD_NOUN_TRAIL_RE.test(t);
+}
+
+function cleanTypeTarget(raw: string): string {
+  let t = cleanGuideObject(raw);
+  const stripped = t.replace(TYPE_FIELD_NOUN_TRAIL_RE, "").trim();
+  if (stripped) t = stripped;
+  return t;
+}
+
+function cleanTypeText(raw: string): string {
+  let t = String(raw ?? "").trim();
+  if (t.length >= 2) {
+    const pairs: [string, string][] = [
+      ["'", "'"],
+      ['"', '"'],
+      ["“", "”"],
+      ["‘", "’"],
+      ["`", "`"],
+    ];
+    for (const [l, r] of pairs) {
+      if (t.startsWith(l) && t.endsWith(r)) {
+        t = t.slice(1, -1).trim();
+        break;
+      }
+    }
+  }
+  return t;
+}
+
+/** "yaz ve enter'a bas" → yazma niyetinden ayrılır; Enter yalnızca açıkça istenirse true olur. */
+const TYPE_ENTER_SUFFIX_RE =
+  /\s+(?:,\s*)?(?:ve\s+)?enter(?:\s*'?\s*[ae])?(?:\s+(?:tuşuna|tuşu|düğmesine|düğmeye))?\s*(?:bas(?:ar\s+mısın|abilir\s+misin)?)?(?:\s+(?:abi|be|ya|acaba|lütfen))*[\s?!.…]*$/iu;
+
+const TYPE_COLON_RE =
+  /^(?:bana\s+|ekranda(?:ki)?\s+)?(.+?)\s+(?:şunu\s+|bunu\s+|şu\s+metni\s+|şu\s+metin(?:i)?\s+)?yaz\s*:\s*([\s\S]+)$/iu;
+
+const TYPE_FIELD_END =
+  "(?:'[\\p{L}]+|(?:kutusu(?:na|nu|nun)?|kutusundaki|alan(?:ı|i)?(?:na|nı|ni)?|girdisi(?:ne|ni)?|input(?:u|una|unu)?|çubuğu(?:na|nu)?|satırı(?:na|nı)?))";
+
+const TYPE_NONCOLON_RE = new RegExp(
+  `^(?:bana\\s+|ekranda(?:ki)?\\s+)?(.+?${TYPE_FIELD_END})\\s+([\\s\\S]+?)\\s+yaz(?:ıver)?(?:\\s+(?:abi|be|ya|acaba|lütfen))*[\\s?!.…]*$`,
+  "iu",
+);
+
+/**
+ * type_element niyeti:
+ *  - "Arama kutusuna kediler yaz" / "Notlar alanına merhaba dünya yaz"
+ *  - "Message Yaren'e şunu yaz: merhaba" / "Arama alanına yaz: kediler"
+ *  - "... yaz ve enter'a bas" → enter:true (aksi halde asla Enter yok)
+ * "X'e bas" press_element, "X nerede" Guide olarak kalır; burada null döner.
+ */
+export function extractTypeIntent(text: string): TypeIntent | null {
+  let t = String(text ?? "").replace(/[’‘]/g, "'").trim();
+  if (!t || t.startsWith("/")) return null;
+  let enter = false;
+  const withoutEnter = t.replace(TYPE_ENTER_SUFFIX_RE, "").trim();
+  if (withoutEnter !== t) {
+    enter = true;
+    t = withoutEnter;
+  }
+  if (!t) return null;
+
+  const colon = TYPE_COLON_RE.exec(t);
+  if (colon) {
+    const rawTarget = colon[1].trim();
+    if (!isFieldTargetPhrase(rawTarget)) return null;
+    const query = cleanTypeTarget(rawTarget);
+    const value = cleanTypeText(colon[2]);
+    if (!query || !value) return null;
+    return { query: query.slice(0, 200), text: value.slice(0, 5000), enter };
+  }
+
+  const m = TYPE_NONCOLON_RE.exec(t);
+  if (!m) return null;
+  const rawTarget = m[1].trim();
+  if (!isFieldTargetPhrase(rawTarget)) return null;
+  const query = cleanTypeTarget(rawTarget);
+  const value = cleanTypeText(m[2]);
+  if (!query || !value) return null;
+  return { query: query.slice(0, 200), text: value.slice(0, 5000), enter };
+}
+
+export function isTypeIntent(text: string): boolean {
+  return extractTypeIntent(text) !== null;
+}

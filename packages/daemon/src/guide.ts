@@ -105,6 +105,14 @@ export function isPressableGuideRole(role: string): boolean {
   return PRESSABLE_ROLES.has(normalizeGuideText(String(role ?? "")));
 }
 
+/** Yazılabilecek roller (AT-SPI EditableText.SetTextContents ile). Şifre alanları asla dahil değil. */
+const WRITABLE_ROLES = new Set(["text", "entry", "text entry", "combo box"]);
+
+export function isWritableGuideRole(role: string): boolean {
+  const r = normalizeGuideText(String(role ?? ""));
+  return WRITABLE_ROLES.has(r) && !isPasswordRole(r);
+}
+
 function validNode(node: GuideNode): boolean {
   if (!node || typeof node !== "object") return false;
   if (isPasswordRole(String(node.role ?? ""))) return false;
@@ -471,6 +479,100 @@ export async function pressAtspiNode(query: string, opts: PressAtspiOptions = {}
     };
   } catch (e) {
     return { ok: false, pressed: false, reason: "helper_error", detail: String((e as Error)?.message ?? e) };
+  }
+}
+
+export type TypeAtspiResult = {
+  ok: boolean;
+  found?: boolean;
+  written?: boolean;
+  reason?: "not_found" | "not_writable" | "no_editable_text" | "set_failed" | "helper_error" | string;
+  name?: string;
+  role?: string;
+  verified?: boolean;
+  actual?: string;
+  enter?: { pressed: boolean; action?: string; reason?: string };
+  detail?: string;
+};
+
+export interface TypeAtspiOptions {
+  env?: Record<string, string | undefined>;
+  helperPath?: string;
+  python?: string;
+  timeoutMs?: number;
+  /** Guide ile bulunan hedef: aynı alana yazıldığından emin olmak için ada/role göre tercih. */
+  target?: { name?: string; role?: string };
+  /** Yalnızca kullanıcı açıkça istediyse true: yazdıktan sonra AT-SPI Action "activate/enter". */
+  enter?: boolean;
+}
+
+/**
+ * AT-SPI EditableText.SetTextContents çağrısı: klavye/fare taklidi yok.
+ * Yardımcı yazdıktan sonra Text.GetText ile geri okur; doğrulama sonucunu döndürür.
+ */
+export async function typeAtspiNode(query: string, text: string, opts: TypeAtspiOptions = {}): Promise<TypeAtspiResult> {
+  const env = opts.env ?? process.env;
+  const helper = opts.helperPath ?? join(HELPERS_DIR, "atspi_guide.py");
+  if (!existsSync(helper)) return { ok: false, written: false, reason: "helper_error", detail: `AT-SPI yardımcısı yok: ${helper}` };
+  const python = opts.python ?? env.YAREN_PYTHON ?? "python3";
+  const timeoutMs = opts.timeoutMs ?? 15000;
+  const args = [python, helper, "--type", "--text", String(text)];
+  if (opts.enter) args.push("--enter");
+  if (opts.target?.name) args.push("--name", String(opts.target.name));
+  if (opts.target?.role) args.push("--role", String(opts.target.role));
+  args.push("--", query);
+  try {
+    const proc = Bun.spawn(args, {
+      stdout: "pipe",
+      stderr: "pipe",
+      stdin: "ignore",
+      env: { ...process.env, ...env },
+    });
+    const timer = setTimeout(() => {
+      try {
+        proc.kill();
+      } catch {}
+    }, timeoutMs);
+    const [stdout, stderr, code] = await Promise.all([
+      new Response(proc.stdout as ReadableStream).text(),
+      new Response(proc.stderr as ReadableStream).text(),
+      proc.exited,
+    ]);
+    clearTimeout(timer);
+    if (code !== 0) {
+      return { ok: false, written: false, reason: "helper_error", detail: stderr.trim().slice(0, 200) || `AT-SPI yardımcısı çıkış kodu ${code}` };
+    }
+    const line = stdout.trim().split("\n").filter(Boolean).pop() ?? "";
+    let parsed: any;
+    try {
+      parsed = JSON.parse(line);
+    } catch {
+      return { ok: false, written: false, reason: "helper_error", detail: "AT-SPI çıktısı okunamadı" };
+    }
+    if (!parsed || parsed.ok !== true) {
+      return { ok: false, written: false, reason: "helper_error", detail: String(parsed?.error ?? "AT-SPI hatası") };
+    }
+    const rawEnter = parsed.enter && typeof parsed.enter === "object" ? parsed.enter : undefined;
+    return {
+      ok: true,
+      found: parsed.found === true,
+      written: parsed.written === true,
+      reason: typeof parsed.reason === "string" ? parsed.reason : undefined,
+      name: typeof parsed.name === "string" ? parsed.name : undefined,
+      role: typeof parsed.role === "string" ? parsed.role : undefined,
+      verified: typeof parsed.verified === "boolean" ? parsed.verified : undefined,
+      actual: typeof parsed.actual === "string" ? parsed.actual : undefined,
+      enter: rawEnter
+        ? {
+            pressed: rawEnter.pressed === true,
+            action: typeof rawEnter.action === "string" ? rawEnter.action : undefined,
+            reason: typeof rawEnter.reason === "string" ? rawEnter.reason : undefined,
+          }
+        : undefined,
+      detail: typeof parsed.detail === "string" ? parsed.detail : undefined,
+    };
+  } catch (e) {
+    return { ok: false, written: false, reason: "helper_error", detail: String((e as Error)?.message ?? e) };
   }
 }
 

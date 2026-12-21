@@ -44,8 +44,9 @@ import { SPEC_TIMING, predictSpeculativeIntent, preparePlan, speculativePrewarmE
 import { classifyConfirmationReply } from "./safety";
 import { cancelTts, getEchoState, setTtsEmitter, speakTts, tts, ttsStatus } from "./tts";
 import { DEFAULT_ECHO_GRACE_MS, shouldDropTranscript } from "./echo-guard";
-import { guideAgentSpeechText, lookupGuide, pressAtspiNode, runGuideFlow } from "./guide";
+import { guideAgentSpeechText, lookupGuide, pressAtspiNode, runGuideFlow, typeAtspiNode } from "./guide";
 import { PressService, type PressReplyOutcome } from "./press";
+import { TypeService, type TypeReplyOutcome } from "./type";
 
 const VERSION = "0.1.0";
 const db = openDb();
@@ -145,7 +146,35 @@ const pressService = new PressService({
   },
 });
 
+/** type_element: Guide ile bul/işaretle → onay sorusu → AT-SPI EditableText yaz → geri oku. */
+const typeService = new TypeService({
+  lookup: (query) => lookupGuide(query),
+  mark: (query, result) => broadcast("guide", { query, ...result }),
+  write: (query, text, target, enter) => typeAtspiNode(query, text, { target, enter }),
+  onExpire: (info) => {
+    const msg = "Onay süresi doldu, yazmadım abi.";
+    if (info.session && sessions.get(info.session)) {
+      const id = sessions.addMessage(info.session, "step", msg, { kind: "deny" });
+      broadcast("step", { session: info.session, id, text: msg, kind: "deny", at: Date.now() });
+      sessions.touch(info.session, true);
+      sessions.changed();
+    }
+    sayOut(msg);
+  },
+});
+
 function presentPressReply(r: PressReplyOutcome) {
+  const kind = r.outcome === "approved" ? "action" : "deny";
+  if (r.session && sessions.get(r.session)) {
+    const id = sessions.addMessage(r.session, "step", r.message, { kind });
+    broadcast("step", { session: r.session, id, text: r.message, kind, at: Date.now() });
+    sessions.touch(r.session, true);
+    sessions.changed();
+  }
+  sayOut(r.message);
+}
+
+function presentTypeReply(r: TypeReplyOutcome) {
   const kind = r.outcome === "approved" ? "action" : "deny";
   if (r.session && sessions.get(r.session)) {
     const id = sessions.addMessage(r.session, "step", r.message, { kind });
@@ -164,6 +193,7 @@ const deps = {
   proposals,
   guide: (query: string) => runGuideFlow(query, { broadcast, speak: sayGuide, speechText: guideAgentSpeechText }),
   press: pressService,
+  type: typeService,
   speak: sayOut,
 };
 const multiruns = new MultiRuns(deps);
@@ -184,6 +214,12 @@ const briefing = new BriefingService(
  * Kapalıysa sessiz hata yok: log bas ve normal akış aynen devam etsin.
  */
 async function handleVoiceSkill(text: string) {
+  // Sesli "yaz/evet/onayla" ya da "yok/vazgeç/Esc": bekleyen type_element onayını çöz.
+  const typeReply = await typeService.reply(null, text);
+  if (typeReply) {
+    presentTypeReply(typeReply);
+    return;
+  }
   // Sesli "bas/evet/onayla" ya da "yok/vazgeç/Esc": bekleyen press_element onayını çöz.
   const pressReply = await pressService.reply(null, text);
   if (pressReply) {
@@ -938,6 +974,13 @@ on("POST", "/press/cancel", async (req) => {
   const b = await body(req);
   const session = typeof b.session === "string" && b.session ? b.session : null;
   return json({ cancelled: pressService.cancel(session) });
+});
+/* ---- type_element: bekleyen yazma onayı ---- */
+on("GET", "/type/pending", () => json({ pending: typeService.pendingCount() }));
+on("POST", "/type/cancel", async (req) => {
+  const b = await body(req);
+  const session = typeof b.session === "string" && b.session ? b.session : null;
+  return json({ cancelled: typeService.cancel(session) });
 });
 on("GET", "/speculation/status", () => json({ timing: SPEC_TIMING, prewarm: speculativePrewarmEnabled(), note: "Speculation yalnızca hazırlık yapar; tıklamaz, yazmaz, açmaz" }));
 on("POST", "/speculation/predict", async (req) => {

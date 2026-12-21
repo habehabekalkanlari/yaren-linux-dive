@@ -44,8 +44,9 @@ import { SPEC_TIMING, predictSpeculativeIntent, preparePlan, speculativePrewarmE
 import { classifyConfirmationReply } from "./safety";
 import { cancelTts, getEchoState, setTtsEmitter, speakTts, tts, ttsStatus } from "./tts";
 import { DEFAULT_ECHO_GRACE_MS, shouldDropTranscript } from "./echo-guard";
-import { guideAgentSpeechText, lookupGuide, pressAtspiNode, runGuideFlow, typeAtspiNode } from "./guide";
+import { guideAgentSpeechText, lookupGuide, pressAtspiNode, readAtspiNode, readAtspiWindow, runGuideFlow, typeAtspiNode } from "./guide";
 import { PressService, type PressReplyOutcome } from "./press";
+import { ReadService } from "./read";
 import { TypeService, type TypeReplyOutcome } from "./type";
 import { TaskService } from "./task";
 import { WorkflowService, WorkflowStore } from "./workflows";
@@ -179,11 +180,20 @@ const typeService = new TypeService({
   },
 });
 
-/** run_task: guide/press/type adımlarını sırayla çalıştırır; onay beklerken durur. */
+/** read_element/read_window: Guide ile bul/işaretle → AT-SPI Text.GetText (onay yok, şifre okunmaz). */
+const readService = new ReadService({
+  lookup: (query) => lookupGuide(query),
+  mark: (query, result) => broadcast("guide", { query, ...result }),
+  read: (query, target) => readAtspiNode(query, { target }),
+  readWindow: (title) => readAtspiWindow(title),
+});
+
+/** run_task: guide/press/type/read adımlarını sırayla çalıştırır; onay beklerken durur. */
 const taskServiceRef = new TaskService({
   guide: guideFlow,
   press: pressService,
   type: typeService,
+  read: readService,
 });
 taskService = taskServiceRef;
 
@@ -229,6 +239,7 @@ const deps = {
   guide: guideFlow,
   press: pressService,
   type: typeService,
+  read: readService,
   task: taskServiceRef,
   workflows,
   speak: sayOut,

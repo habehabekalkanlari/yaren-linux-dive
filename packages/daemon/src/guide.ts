@@ -576,6 +576,143 @@ export async function typeAtspiNode(query: string, text: string, opts: TypeAtspi
   }
 }
 
+/* ---------------- read_element / read_window: AT-SPI Text.GetText (fare/klavye/ekran görüntüsü YOK) ---------------- */
+
+export const MAX_READ_CHARS = 4000;
+
+export type ReadAtspiResult = {
+  ok: boolean;
+  found?: boolean;
+  name?: string;
+  role?: string;
+  text?: string;
+  truncated?: boolean;
+  reason?: "not_found" | "no_text" | "helper_error" | string;
+  detail?: string;
+};
+
+export type ReadWindowItem = { name: string; role: string };
+
+export type ReadWindowAtspiResult = ReadAtspiResult & { items?: ReadWindowItem[] };
+
+export interface ReadAtspiOptions {
+  env?: Record<string, string | undefined>;
+  helperPath?: string;
+  python?: string;
+  timeoutMs?: number;
+  /** Guide ile bulunan hedef: aynı öğenin okunduğundan emin olmak için ada/role göre tercih. */
+  target?: { name?: string; role?: string };
+}
+
+export interface ReadWindowOptions {
+  env?: Record<string, string | undefined>;
+  helperPath?: string;
+  python?: string;
+  timeoutMs?: number;
+}
+
+async function runAtspiHelper(
+  helperPath: string,
+  pythonOpt: string | undefined,
+  args: string[],
+  env: Record<string, string | undefined>,
+  timeoutMs: number,
+) {
+  const python = pythonOpt ?? env.YAREN_PYTHON ?? "python3";
+  const proc = Bun.spawn([python, helperPath, ...args], {
+    stdout: "pipe",
+    stderr: "pipe",
+    stdin: "ignore",
+    env: { ...process.env, ...env },
+  });
+  const timer = setTimeout(() => {
+    try {
+      proc.kill();
+    } catch {}
+  }, timeoutMs);
+  const [stdout, stderr, code] = await Promise.all([
+    new Response(proc.stdout as ReadableStream).text(),
+    new Response(proc.stderr as ReadableStream).text(),
+    proc.exited,
+  ]);
+  clearTimeout(timer);
+  if (code !== 0) {
+    return { parsed: null as any, error: stderr.trim().slice(0, 200) || `AT-SPI yardımcısı çıkış kodu ${code}` };
+  }
+  const line = stdout.trim().split("\n").filter(Boolean).pop() ?? "";
+  try {
+    const parsed = JSON.parse(line);
+    if (!parsed || parsed.ok !== true) return { parsed: null as any, error: String(parsed?.error ?? "AT-SPI hatası") };
+    return { parsed, error: null as string | null };
+  } catch {
+    return { parsed: null as any, error: "AT-SPI çıktısı okunamadı" };
+  }
+}
+
+/**
+ * org.a11y.atspi.Text.GetText ile öğeyi okur. Şifre alanları yardımcıda hiç okunmaz;
+ * Text arayüzü yoksa reason="no_text" döner. Klavye/fare/ekran görüntüsü kullanılmaz.
+ */
+export async function readAtspiNode(query: string, opts: ReadAtspiOptions = {}): Promise<ReadAtspiResult> {
+  const env = opts.env ?? process.env;
+  const helperPath = opts.helperPath ?? join(HELPERS_DIR, "atspi_guide.py");
+  if (!existsSync(helperPath)) return { ok: false, found: false, reason: "helper_error", detail: `AT-SPI yardımcısı yok: ${helperPath}` };
+  const args = ["--read"];
+  if (opts.target?.name) args.push("--name", String(opts.target.name));
+  if (opts.target?.role) args.push("--role", String(opts.target.role));
+  args.push("--", query);
+  try {
+    const { parsed, error } = await runAtspiHelper(helperPath, opts.python, args, env, opts.timeoutMs ?? 12000);
+    if (!parsed) return { ok: false, found: false, reason: "helper_error", detail: error ?? undefined };
+    return {
+      ok: true,
+      found: parsed.found === true,
+      name: typeof parsed.name === "string" ? parsed.name : undefined,
+      role: typeof parsed.role === "string" ? parsed.role : undefined,
+      text: typeof parsed.text === "string" ? parsed.text : undefined,
+      truncated: parsed.truncated === true,
+      reason: typeof parsed.reason === "string" ? parsed.reason : undefined,
+    };
+  } catch (e) {
+    return { ok: false, found: false, reason: "helper_error", detail: String((e as Error)?.message ?? e) };
+  }
+}
+
+/**
+ * Görünür penceredeki metinleri sırayla toplar: label, text, entry, heading, link,
+ * button isimleri. Başlık yoksa aktif/öndeki pencere. En fazla 4000 karakter;
+ * tekrar/boş atlanır, şifre alanları atlanır. Dönen metin ham metindir (özet modelin işi).
+ */
+export async function readAtspiWindow(title?: string | null, opts: ReadWindowOptions = {}): Promise<ReadWindowAtspiResult> {
+  const env = opts.env ?? process.env;
+  const helperPath = opts.helperPath ?? join(HELPERS_DIR, "atspi_guide.py");
+  if (!existsSync(helperPath)) return { ok: false, found: false, reason: "helper_error", detail: `AT-SPI yardımcısı yok: ${helperPath}` };
+  const args = ["--read-window"];
+  const t = String(title ?? "").trim();
+  if (t) args.push("--title", t);
+  try {
+    const { parsed, error } = await runAtspiHelper(helperPath, opts.python, args, env, opts.timeoutMs ?? 12000);
+    if (!parsed) return { ok: false, found: false, reason: "helper_error", detail: error ?? undefined };
+    const rawItems = Array.isArray(parsed.items) ? parsed.items : [];
+    const items: ReadWindowItem[] = rawItems
+      .filter((it: any) => it && typeof it === "object" && typeof it.name === "string")
+      .map((it: any) => ({ name: it.name, role: typeof it.role === "string" ? it.role : "" }))
+      .slice(0, 500);
+    return {
+      ok: true,
+      found: parsed.found === true,
+      name: typeof parsed.name === "string" ? parsed.name : undefined,
+      role: typeof parsed.role === "string" ? parsed.role : undefined,
+      text: typeof parsed.text === "string" ? parsed.text : undefined,
+      truncated: parsed.truncated === true,
+      reason: typeof parsed.reason === "string" ? parsed.reason : undefined,
+      items,
+    };
+  } catch (e) {
+    return { ok: false, found: false, reason: "helper_error", detail: String((e as Error)?.message ?? e) };
+  }
+}
+
 /**
  * /guide için ağaç kaynağı: testlerde YAREN_GUIDE_MOCK_JSON / YAREN_GUIDE_MOCK_FILE,
  * normalde AT-SPI yardımcısı. Hiçbir hata dışarı fırlamaz; bulunamazsa {found:false}.

@@ -7,7 +7,7 @@ import { parseComposer, SLASH_COMMANDS } from "./composer";
 import { captureScreenForModel, readScreenGeometry, type Capture, type ScreenGeometry } from "./desktop";
 import { cropPointToFull } from "./screen-diff";
 import { formatContextForPrompt, sniffContext, type ContextPayload } from "./context-sniffer";
-import { hasExplicitCoords, needsScreenFor, extractGuideQuery, extractPressQuery, extractTypeIntent, extractTaskIntent, type TypeIntent } from "./intent";
+import { hasExplicitCoords, needsScreenFor, extractGuideQuery, extractPressQuery, extractReadElementIntent, extractReadWindowIntent, extractTypeIntent, extractTaskIntent, type TypeIntent } from "./intent";
 import { parseReasoningMode, REASONING_DIRECTIVE, ThinkSplitter, type ReasoningMode } from "./reasoning";
 import { isExplicitRoutineSendAuthorized } from "./safety";
 import { estimateTokens, NoModelError, resolveModel, streamChat, type ChatMsg } from "./models";
@@ -20,6 +20,7 @@ import type { ActiveProvider } from "./providers";
 import type { Sessions } from "./sessions";
 import type { GuideResult } from "./guide";
 import type { PressServiceLike } from "./press";
+import type { ReadServiceLike } from "./read";
 import type { TypeServiceLike } from "./type";
 import type { TaskServiceLike } from "./task";
 import type { WorkflowService } from "./workflows";
@@ -86,6 +87,9 @@ function systemPrompt(o: {
     '{"action":"guide_element","query":"Close Tab"}',
     '{"action":"press_element","query":"Yeni sohbet"}',
     '{"action":"type_element","query":"Arama","text":"kediler"}',
+    '{"action":"read_element","query":"Deneme"}',
+    '{"action":"read_window"}',
+    '{"action":"read_window","title":"Ayarlar"}',
     "Hava durumu, güncel haber veya internet bilgisi sorulduğunda ASLA exec/curl kullanma (sandbox ağsızdır); doğrudan weather veya web_search eylemini kullan.",
     "Guide aracı (guide_element): Ekrandaki bir öğeyi bulup işaret etmek için kullanılır; tıklama yapmaz. Kullanıcı \"Close Tab nerede\", \"Yeni sohbet nerede abi\", \"Close Tab'ı göster\" gibi EKRANDAKİ bir öğeyi sorarsa SADECE {\"action\":\"guide_element\",\"query\":\"<öğe adı>\"} bloğunu yaz. \"nerede\" geçen her cümlede çağırma (ör. \"ev nerede\", \"hava durumu nerede\" guide değildir). Bulunursa \"<ad> burada abi.\", bulunamazsa \"Bulamadım abi, ekranda göremiyorum.\" de; tooBroad/noCoords durumunda aracın verdiği mevcut metni koru.",
     ...(o.guideQuery
@@ -100,7 +104,8 @@ function systemPrompt(o: {
     ...(o.typeIntent
       ? [`Kullanıcı ekrandaki bir alana yazmak istiyor: "${o.typeIntent.query}" alanına ${JSON.stringify(o.typeIntent.text)}${o.typeIntent.enter ? " yazıp Enter'a basılmasını istiyor" : " yazılmasını istiyor"}. Bu istek için type_element aracını kullan: {"action":"type_element","query":${JSON.stringify(o.typeIntent.query)},"text":${JSON.stringify(o.typeIntent.text)}${o.typeIntent.enter ? ',"enter":true' : ""}}. Fare/klavye kullanma; onay sorusunu araç sorar.`]
       : []),
-    "Görev zinciri aracı (run_task): Birden çok ekran adımını sırayla çalıştırmak için kullanılır (en fazla 5 adım). Her adım guide_element, press_element veya type_element ve parametrelerinden biridir. Kullanıcı \"Arama kutusuna kediler yaz ve enter'a bas\" gibi birleşik bir istek söylerse SADECE {\"action\":\"run_task\",\"steps\":[{\"action\":\"type_element\",\"query\":\"Arama\",\"text\":\"kediler\"},{\"action\":\"press_element\",\"query\":\"Enter\"}]} bloğunu yaz; onay sorusunu kendin sorma. Tek adımlık isteklerde run_task kullanma, ilgili tek aracı (guide_element/press_element/type_element) kullan. press/type adımlarında onay sorusunu araç sorar; zincir onay beklerken durur.",
+    "Okuma araçları (read_element / read_window): Ekrandan AT-SPI Text.GetText ile metin okur; onay sormaz, fare/klavye/ekran görüntüsü kullanmaz. Kullanıcı \"Deneme alanını oku\", \"Deneme'de ne yazıyor\" gibi bir şey derse SADECE {\"action\":\"read_element\",\"query\":\"<öğe adı>\"}, \"ekranda ne yazıyor\", \"bu pencereyi oku\" derse SADECE {\"action\":\"read_window\"} (belirli pencere için \"title\" ekle) bloğunu yaz. Şifre alanları ASLA okunmaz. Araç ham metni döndürür; cevabında ne okuduğunu söyle ve metni kısaca özetle, uydurma.",
+    "Görev zinciri aracı (run_task): Birden çok ekran adımını sırayla çalıştırmak için kullanılır (en fazla 5 adım). Her adım guide_element, press_element, type_element, read_element veya read_window ve parametrelerinden biridir. Kullanıcı \"Arama kutusuna kediler yaz ve enter'a bas\" gibi birleşik bir istek söylerse SADECE {\"action\":\"run_task\",\"steps\":[{\"action\":\"type_element\",\"query\":\"Arama\",\"text\":\"kediler\"},{\"action\":\"press_element\",\"query\":\"Enter\"}]} bloğunu yaz; onay sorusunu kendin sorma. Tek adımlık isteklerde run_task kullanma, ilgili tek aracı (guide_element/press_element/type_element) kullan. press/type adımlarında onay sorusunu araç sorar; zincir onay beklerken durur.",
     "Her eylem kullanıcının izin kartından geçer; ~/.config, ~/.ssh, ~/.gnupg ve .env dosyaları yasaktır.",
     "file_write dosyaya hemen yazmaz: kullanıcıya diff olarak gösterilir, o Kabul Et derse yazılır. Dosyanın TAM yeni içeriğini ver.",
     ...o.skills.map((s) => `\n# Beceri\n${s}`),
@@ -168,6 +173,8 @@ export type Deps = {
   press?: PressServiceLike;
   /** type_element servisi (onay bekleyen iş + AT-SPI EditableText yazma). */
   type?: TypeServiceLike;
+  /** read_element/read_window servisi (AT-SPI Text ile okuma, onay yok). */
+  read?: ReadServiceLike;
   /** run_task servisi (sıralı guide/press/type zinciri). */
   task?: TaskServiceLike;
   /** İş akışı hafızası: başarılı zincirleri öğrenme teklifi, tarif eşleştirme, unutma/listeleme. */
@@ -267,6 +274,24 @@ export async function runChat(deps: Deps, req: Req, emit: Emit, signal: AbortSig
       const r = await deps.task.start(taskIntent.steps, { session: s.id, step, speak: deps.speak });
       if (r.outcome !== "awaiting") deps.workflows?.finishTask(s.id, r.outcome, wfIo);
       return emit("done", { reason: "task", outcome: r.outcome });
+    }
+  }
+
+  // Tek adımlı okuma niyeti: model beklemeden AT-SPI Text ile oku; ne okuduğunu söyle.
+  if (parsed.text && deps.read) {
+    const win = extractReadWindowIntent(parsed.text);
+    if (win) {
+      const r = await deps.read.window(win.title);
+      step(r.message, r.status === "ok" ? "action" : "deny");
+      deps.speak?.(r.message);
+      return emit("done", { reason: "read" });
+    }
+    const readQuery = extractReadElementIntent(parsed.text);
+    if (readQuery) {
+      const r = await deps.read.element(readQuery);
+      step(r.message, r.status === "ok" ? "action" : "deny");
+      deps.speak?.(r.message);
+      return emit("done", { reason: "read" });
     }
   }
 
@@ -526,6 +551,7 @@ async function converse(o: {
         guide: deps.guide,
         press: deps.press,
         type: deps.type,
+        read: deps.read,
         task: deps.task,
         speak: deps.speak,
       });
@@ -538,7 +564,7 @@ async function converse(o: {
       else if (r.status === "denied") step(r.message, "deny");
       emit("action", { action: a, result: r });
       results.push(
-        a.action === "guide_element" || a.action === "press_element" || a.action === "type_element" || a.action === "run_task"
+        a.action === "guide_element" || a.action === "press_element" || a.action === "type_element" || a.action === "read_element" || a.action === "read_window" || a.action === "run_task"
           ? `${a.action}: ${r.status} — ${r.message}${r.output ? `\n${r.output.slice(0, 2000)}` : ""}\nKullanıcıya kısa cevap olarak aynen şunu söyle: ${r.message}`
           : `${a.action}: ${r.status} — ${r.message}${r.output ? `\n${r.output.slice(0, 2000)}` : ""}`,
       );

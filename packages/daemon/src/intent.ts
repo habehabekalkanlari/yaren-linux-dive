@@ -198,6 +198,68 @@ export function isTypeIntent(text: string): boolean {
   return extractTypeIntent(text) !== null;
 }
 
+/* ---------------- read_element / read_window: ekrandan okuma niyeti ---------------- */
+
+export type ReadWindowIntent = { title: string | null };
+
+const READ_TAIL_RE = "(?:\\s+(?:abi|be|ya|acaba|peki|canım|lütfen))*[\\s?!.…]*";
+const READ_FIELD_NOUN_TRAIL_RE =
+  /\s*(?:alan(?:ı|i)?(?:nı|ni|nın|nin|nda|nde|ndan|nden|na|ne)?|kutusu(?:nu|nun|nda|nde|na|ne)?|girdisi(?:ni|nin|nde|ne)?|input(?:u|unu|unun|unda|a)?|çubuğu(?:nu|nun|nda|na)?|satırı(?:nı|nın|nda|na)?)$/iu;
+
+const READ_OPEN_RE = "(?:oku(?:r\\s+musun|yabilir\\s+misin)?|ne\\s+(?:yazıyor|var|diyor))";
+
+/**
+ * read_window niyeti: "ekranda ne yazıyor", "bu pencereyi oku", "aktif pencereyi oku",
+ * "Ayarlar penceresini oku". Başlık yoksa title null (aktif/öndeki pencere).
+ */
+export function extractReadWindowIntent(text: string): ReadWindowIntent | null {
+  const t = String(text ?? "").replace(/[’‘]/g, "'").trim();
+  if (!t || t.startsWith("/")) return null;
+  if (new RegExp(`^(?:bana\\s+)?(?:ekranda\\s+ne\\s+(?:yazıyor|var)|ekranı\\s+oku(?:r\\s+musun|yabilir\\s+misin)?)${READ_TAIL_RE}$`, "iu").test(t)) {
+    return { title: null };
+  }
+  if (new RegExp(`^(?:bana\\s+)?(?:bu\\s+|şu\\s+|aktif\\s+|öndeki\\s+)?pencere(?:yi|de|nin|sini)?\\s+${READ_OPEN_RE}${READ_TAIL_RE}$`, "iu").test(t)) {
+    return { title: null };
+  }
+  const m = new RegExp(`^(?:bana\\s+)?(.+?)\\s+pencere(?:sini|sinde|si)?\\s+${READ_OPEN_RE}${READ_TAIL_RE}$`, "iu").exec(t);
+  if (m) {
+    const title = cleanGuideObject(m[1]).slice(0, 200);
+    if (!title || /^(bu|şu|aktif|öndeki)$/iu.test(title)) return { title: null };
+    return { title };
+  }
+  return null;
+}
+
+export function isReadWindowIntent(text: string): boolean {
+  return extractReadWindowIntent(text) !== null;
+}
+
+/**
+ * read_element niyeti: "Deneme alanını oku", "Deneme'de ne yazıyor",
+ * "Arama kutusunda ne yazıyor". Pencere cümleleri burada null döner.
+ */
+export function extractReadElementIntent(text: string): string | null {
+  const t = String(text ?? "").replace(/[’‘]/g, "'").trim();
+  if (!t || t.startsWith("/")) return null;
+  if (extractReadWindowIntent(t)) return null;
+  const rx = new RegExp(
+    `^(?:bana\\s+|ekranda(?:ki)?\\s+)?(.+?)\\s+(?:oku(?:r\\s+musun|yabilir\\s+misin)?|ne\\s+yazıyor|ne\\s+diyor)${READ_TAIL_RE}$`,
+    "iu",
+  );
+  const m = rx.exec(t);
+  if (!m) return null;
+  let q = cleanGuideObject(m[1]);
+  q = q.replace(READ_FIELD_NOUN_TRAIL_RE, "").trim();
+  q = cleanGuideObject(q);
+  if (!q || q.length > 80) return null;
+  if (/^(ekran|bu|şu|pencere)$/iu.test(q)) return null;
+  return q;
+}
+
+export function isReadElementIntent(text: string): boolean {
+  return extractReadElementIntent(text) !== null;
+}
+
 /* ---------------- run_task: birleşik cümle → sıralı adım zinciri ---------------- */
 
 export type TaskIntent = { steps: TaskStep[] };
@@ -205,6 +267,10 @@ export type TaskIntent = { steps: TaskStep[] };
 function parseSingleTaskStep(raw: string): TaskStep | null {
   const t = raw.trim();
   if (!t) return null;
+  const rw = extractReadWindowIntent(t);
+  if (rw) return rw.title ? { action: "read_window", title: rw.title } : { action: "read_window" };
+  const re = extractReadElementIntent(t);
+  if (re) return { action: "read_element", query: re };
   const g = extractGuideQuery(t);
   if (g) return { action: "guide_element", query: g };
   const p = extractPressQuery(t);

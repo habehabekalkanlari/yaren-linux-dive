@@ -10,6 +10,11 @@ Yaren Guide — AT-SPI erişilebilirlik ağacını SADECE OKUR; isteğe bağlı 
 - --type: yalnızca yazılabilir alana (text/entry/text entry/combo box, şifre hariç)
   org.a11y.atspi.EditableText.SetTextContents ile yazar; klavye/fare taklidi yoktur.
   Ardından Text.GetText ile geri okur. --enter verilirse Action "activate/enter" çağırır.
+- --read: Guide ile bulunan öğenin metnini org.a11y.atspi.Text.GetText ile okur;
+  JSON: found, name, role, text, truncated. Şifre alanları hiç okunmaz.
+- --read-window [--title ...]: pencereyi (başlık yoksa aktif/öndeki) tarar; görünür
+  label/text/entry/heading/link/button metinlerini sırayla toplar (en fazla 4000
+  karakter, tekrar/boş atlanır, şifre alanları atlanır). JSON: aynı alanlar + items.
 - Varsayılan mod yalnızca öğe adı, rolü ve ekran dikdörtgeni döner.
 """
 import json
@@ -23,6 +28,8 @@ CALL_TIMEOUT_MS = 500
 DEADLINE_SECONDS = 5.0
 PRESS_DEADLINE_SECONDS = 8.0
 TYPE_DEADLINE_SECONDS = 9.0
+READ_DEADLINE_SECONDS = 9.0
+MAX_READ_CHARS = 4000
 ACTION_IFACE = "org.a11y.atspi.Action"
 EDITABLE_IFACE = "org.a11y.atspi.EditableText"
 TEXT_IFACE = "org.a11y.atspi.Text"
@@ -37,6 +44,14 @@ PRESS_ACTION_NAMES = ("press", "click", "activate")
 WRITABLE_ROLES = ("text", "entry", "text entry", "combo box")
 # Enter yalnızca açıkça istendiğinde ve yalnızca bu adlı aksiyonla çağrılır.
 ENTER_ACTION_NAMES = ("activate", "enter", "return")
+# Pencere okumada sırayla toplanan görünür roller.
+WINDOW_COLLECT_ROLES = (
+    "label", "static", "text", "entry", "text entry", "heading", "link",
+    "push button", "button", "toggle button", "check box", "radio button",
+    "menu item", "tab", "page tab", "list item", "combo box", "paragraph",
+)
+# Metin içeriği Text.GetText ile okunacak roller (isim ayrıca eklenir).
+WINDOW_CONTENT_ROLES = ("text", "entry", "text entry", "combo box")
 
 
 def norm_tr(s: str) -> str:
@@ -58,6 +73,7 @@ def parse_cli(argv):
     want_role = ""
     type_text = ""
     want_enter = False
+    want_title = ""
     i = 0
     while i < len(argv):
         a = argv[i]
@@ -65,6 +81,13 @@ def parse_cli(argv):
             mode = "press"
         elif a == "--type":
             mode = "type"
+        elif a == "--read":
+            mode = "read"
+        elif a == "--read-window":
+            mode = "read-window"
+        elif a == "--title" and i + 1 < len(argv):
+            i += 1
+            want_title = argv[i]
         elif a == "--text" and i + 1 < len(argv):
             i += 1
             type_text = argv[i]
@@ -83,13 +106,16 @@ def parse_cli(argv):
         elif not query and not a.startswith("--"):
             query = a
         i += 1
-    return mode, query, want_name, want_role, type_text, want_enter
+    return mode, query, want_name, want_role, type_text, want_enter, want_title
 
 
 def main() -> int:
-    mode, query, want_name, want_role, type_text, want_enter = parse_cli(sys.argv[1:])
+    mode, query, want_name, want_role, type_text, want_enter, want_title = parse_cli(sys.argv[1:])
     press_mode = mode == "press"
     type_mode = mode == "type"
+    read_mode = mode == "read"
+    read_window_mode = mode == "read-window"
+    scan_mode = press_mode or type_mode or read_mode
     try:
         import gi
         gi.require_version("Gio", "2.0")
@@ -99,7 +125,10 @@ def main() -> int:
         return 0
 
     deadline = time.monotonic() + (
-        PRESS_DEADLINE_SECONDS if press_mode else TYPE_DEADLINE_SECONDS if type_mode else DEADLINE_SECONDS
+        PRESS_DEADLINE_SECONDS if press_mode
+        else TYPE_DEADLINE_SECONDS if type_mode
+        else READ_DEADLINE_SECONDS if (read_mode or read_window_mode)
+        else DEADLINE_SECONDS
     )
     try:
         session = Gio.bus_get_sync(Gio.BusType.SESSION, None)
@@ -311,7 +340,7 @@ def main() -> int:
 
     def walk(dest, path, depth, ancestors=()):
         nonlocal count, early_exact
-        node_limit = 2500 if type_mode else MAX_NODES
+        node_limit = 2500 if scan_mode else MAX_NODES
         if early_exact or depth > MAX_DEPTH or count >= node_limit or time.monotonic() > deadline:
             return
         key = (dest, path)
@@ -333,17 +362,19 @@ def main() -> int:
             desc = get_prop(dest, path, "Description")
             if name or desc:
                 candidate = True
-                if press_mode or type_mode:
+                if scan_mode:
                     # Yalnızca sorguyla eşleşebilecek uygun roldeki düğümlerin durum/geometrisini oku.
-                    allowed_roles = PRESSABLE_ROLES if press_mode else WRITABLE_ROLES
+                    allowed_roles = PRESSABLE_ROLES if press_mode else WRITABLE_ROLES if type_mode else None
                     qn = norm_tr(query)
+                    wn0 = norm_tr(want_name)
                     candidate = (
                         not is_password_role(role)
-                        and norm_tr(role) in allowed_roles
+                        and (allowed_roles is None or norm_tr(role) in allowed_roles)
                         and bool(qn)
                         and (
                             rank_match(norm_tr(name), qn) is not None
                             or rank_match(norm_tr(desc), qn) is not None
+                            or (bool(wn0) and norm_tr(name) == wn0)
                         )
                     )
                 if candidate:
@@ -363,15 +394,15 @@ def main() -> int:
                                     "width": w,
                                     "height": h,
                                 }
-                                if press_mode or type_mode:
+                                if scan_mode:
                                     item["_dest"] = dest
                                     item["_path"] = path
                                     item["_state"] = state
                                 nodes.append(item)
-                                if press_mode or type_mode:
+                                if scan_mode:
                                     qn = norm_tr(query)
                                     nn = norm_tr(name or ""); dn = norm_tr(desc or ""); wn = norm_tr(want_name); wr = norm_tr(want_role)
-                                    if qn and (nn == qn or dn == qn or (wn and nn == wn)) and ((not wr) or norm_tr(role) == wr):
+                                    if (nn == qn or dn == qn or (wn and nn == wn)) and ((not wr) or norm_tr(role) == wr):
                                         early_exact = True
 
         kids = call(dest, path, "org.a11y.atspi.Accessible", "GetChildren", None, "(a(so))")
@@ -698,20 +729,251 @@ def main() -> int:
                     out["enter"] = e
         return out
 
+    def read_text_of(dest, path):
+        ifs, if_err = call_try(dest, path, "org.a11y.atspi.Accessible", "GetInterfaces", None, "(as)")
+        if if_err is None and ifs and isinstance(ifs[0], (list, tuple)):
+            if TEXT_IFACE not in ifs[0]:
+                return None, "no_text"
+        for params in (
+            GLib.Variant("(ii)", (0, -1)),
+            GLib.Variant("(ii)", (0, 1_000_000)),
+        ):
+            txt_r, txt_err = call_try(dest, path, TEXT_IFACE, "GetText", params, "(s)")
+            if txt_err is None and txt_r and isinstance(txt_r[0], str):
+                return txt_r[0], None
+        cnt_r, cnt_err = call_try(dest, path, TEXT_IFACE, "GetCharacterCount", None, "(i)")
+        if cnt_err is None and cnt_r and isinstance(cnt_r[0], (int, float)) and int(cnt_r[0]) >= 0:
+            txt_r, txt_err = call_try(
+                dest, path, TEXT_IFACE, "GetText", GLib.Variant("(ii)", (0, int(cnt_r[0]))), "(s)"
+            )
+            if txt_err is None and txt_r and isinstance(txt_r[0], str):
+                return txt_r[0], None
+        return None, "no_text"
+
+    def read_selected():
+        nonlocal deadline
+        q = norm_tr(query) or norm_tr(want_name)
+        want_n = norm_tr(want_name)
+        want_r = norm_tr(want_role)
+        best = None
+        for n in nodes:
+            role = n.get("role", "")
+            if is_password_role(role):
+                continue
+            name_n = norm_tr(n.get("name", ""))
+            desc_n = norm_tr(n.get("description", ""))
+            if not name_n and not desc_n:
+                continue
+            name_rank = rank_match(name_n, q)
+            desc_rank = rank_match(desc_n, q)
+            ranks = [v for v in (name_rank, (desc_rank + 3) if desc_rank is not None else None) if v is not None]
+            if not ranks:
+                continue
+            rank = min(ranks)
+            exact_bonus = 0
+            if want_n:
+                if name_n == want_n and (not want_r or norm_tr(role) == want_r):
+                    exact_bonus = -10
+                elif name_n != want_n:
+                    exact_bonus = 2
+            area = abs(int(n.get("width", 0)) * int(n.get("height", 0)))
+            key = (exact_bonus, rank, len(name_n), area)
+            if best is None or key < best[0]:
+                best = (key, n)
+        if best is None:
+            return {"ok": True, "found": False, "name": "", "role": "", "text": "", "truncated": False, "reason": "not_found"}
+        node = best[1]
+        dest = node.get("_dest")
+        path = node.get("_path")
+        name = node.get("name", "")
+        role = node.get("role", "")
+        base = {"ok": True, "found": True, "name": name, "role": role}
+        if is_password_role(role):
+            return {"ok": True, "found": False, "name": "", "role": "", "text": "", "truncated": False, "reason": "not_found"}
+        if not dest or not path:
+            return {**base, "text": "", "truncated": False, "reason": "not_found"}
+        deadline = max(deadline, time.monotonic() + 3.0)
+        text, err = read_text_of(dest, path)
+        if err is not None or text is None:
+            return {**base, "text": "", "truncated": False, "reason": "no_text"}
+        truncated = len(text) > MAX_READ_CHARS
+        if truncated:
+            text = text[:MAX_READ_CHARS]
+        return {**base, "text": text, "truncated": truncated}
+
+    def get_children(dest, path):
+        kids = call(dest, path, "org.a11y.atspi.Accessible", "GetChildren", None, "(a(so))")
+        if not kids or not isinstance(kids[0], (list, tuple)):
+            return []
+        return [(d, p) for d, p in kids[0] if d and p and p != "/org/a11y/atspi/null"]
+
+    def get_state_words(dest, path):
+        st = call(dest, path, "org.a11y.atspi.Accessible", "GetState", None, "(au)")
+        return state_words(st[0] if st else None)
+
+    def find_window_nodes():
+        found = []
+        seen = set()
+
+        def scan(dest, path, depth):
+            if depth > 6 or time.monotonic() > deadline or len(found) >= 40:
+                return
+            if not dest or not path or (dest, path) in seen:
+                return
+            seen.add((dest, path))
+            role_r = call(dest, path, "org.a11y.atspi.Accessible", "GetRoleName", None, "(s)")
+            role = role_r[0] if role_r else ""
+            if is_password_role(role):
+                return
+            if norm_tr(role) in ("window", "frame", "dialog", "desktop frame"):
+                words_ = get_state_words(dest, path)
+                if state_visible(words_):
+                    found.append({
+                        "dest": dest, "path": path, "role": role,
+                        "name": get_prop(dest, path, "Name") or "", "state": words_,
+                    })
+                return
+            if depth >= 5:
+                return
+            for d, p in get_children(dest, path):
+                scan(d, p, depth + 1)
+
+        for dest, path in root_list:
+            if dest and path:
+                scan(dest, path, 0)
+        if not found:
+            for dest, path in root_list:
+                if not dest or not path:
+                    continue
+                role_r = call(dest, path, "org.a11y.atspi.Accessible", "GetRoleName", None, "(s)")
+                role = role_r[0] if role_r else ""
+                words_ = get_state_words(dest, path)
+                if state_visible(words_) and not is_password_role(role):
+                    found.append({
+                        "dest": dest, "path": path, "role": role,
+                        "name": get_prop(dest, path, "Name") or "", "state": words_,
+                    })
+        return found
+
+    def pick_window(windows):
+        tq = norm_tr(want_title)
+        if tq:
+            best = None
+            for w in windows:
+                nn = norm_tr(w.get("name", ""))
+                if not nn:
+                    continue
+                r = rank_match(nn, tq)
+                if r is None and (tq in nn or nn in tq):
+                    r = 2
+                if r is None:
+                    continue
+                key = (r, len(nn))
+                if best is None or key < best[0]:
+                    best = (key, w)
+            return best[1] if best else None
+        for w in windows:
+            words_ = w.get("state") or []
+            if has_bit(words_, 1) or has_bit(words_, 12):
+                return w
+        return windows[0] if windows else None
+
+    def read_window():
+        windows = find_window_nodes()
+        w = pick_window(windows) if windows else None
+        if w is None:
+            return {"ok": True, "found": False, "name": "", "role": "", "text": "", "truncated": False, "items": []}
+        items = []
+        parts = []
+        seen = set()
+        total = 0
+        truncated = False
+        visited_w = set()
+
+        def add_chunk(raw, role):
+            nonlocal total, truncated
+            t = " ".join(str(raw or "").split())
+            if not t:
+                return
+            key = norm_tr(t)
+            if not key or key in seen:
+                return
+            seen.add(key)
+            if truncated:
+                return
+            sep = 1 if parts else 0
+            remaining = MAX_READ_CHARS - total - sep
+            if remaining <= 0:
+                truncated = True
+                return
+            if len(t) > remaining:
+                piece = t[:remaining]
+                if piece:
+                    parts.append(piece)
+                    items.append({"name": piece, "role": role})
+                    total += sep + len(piece)
+                truncated = True
+                return
+            parts.append(t)
+            items.append({"name": t, "role": role})
+            total += sep + len(t)
+
+        def collect(dest, path, depth):
+            if depth > 30 or truncated or time.monotonic() > deadline:
+                return
+            if not dest or not path or (dest, path) in visited_w:
+                return
+            visited_w.add((dest, path))
+            role_r = call(dest, path, "org.a11y.atspi.Accessible", "GetRoleName", None, "(s)")
+            role = role_r[0] if role_r else ""
+            if is_password_role(role):
+                return
+            rn = norm_tr(role)
+            words_ = get_state_words(dest, path)
+            if state_visible(words_) and rn in WINDOW_COLLECT_ROLES:
+                nm = get_prop(dest, path, "Name")
+                if nm:
+                    add_chunk(nm, role)
+                if rn in WINDOW_CONTENT_ROLES and not truncated:
+                    txt, _err = read_text_of(dest, path)
+                    if txt:
+                        add_chunk(txt, role)
+            if truncated:
+                return
+            for d, p in get_children(dest, path):
+                collect(d, p, depth + 1)
+
+        collect(w["dest"], w["path"], 0)
+        text = "\n".join(parts)
+        if len(text) > MAX_READ_CHARS:
+            text = text[:MAX_READ_CHARS]
+            truncated = True
+        return {
+            "ok": True, "found": True, "name": w.get("name", ""), "role": w.get("role", ""),
+            "text": text, "truncated": truncated, "items": items,
+        }
+
     root_list = list(roots[0])
     # Yaren (Electron) pencereleri önce taranır; kalanlarda yeni açılan uygulamalar önce gelir.
     electron_roots = [rp for rp in root_list if rp[0] and rp[1] and get_prop(rp[0], rp[1], "Name") == "electron"]
     other_roots = [rp for rp in root_list if rp not in electron_roots]
     root_list = electron_roots + list(reversed(other_roots))
-    for dest, path in root_list:
-        if dest and path:
-            walk(dest, path, 0, ())
+    if not read_window_mode:
+        for dest, path in root_list:
+            if dest and path:
+                walk(dest, path, 0, ())
 
     if press_mode:
         print(json.dumps(press_selected(), ensure_ascii=False))
         return 0
     if type_mode:
         print(json.dumps(type_selected(), ensure_ascii=False))
+        return 0
+    if read_mode:
+        print(json.dumps(read_selected(), ensure_ascii=False))
+        return 0
+    if read_window_mode:
+        print(json.dumps(read_window(), ensure_ascii=False))
         return 0
 
     print(json.dumps({"ok": True, "query": query, "nodes": nodes}, ensure_ascii=False))

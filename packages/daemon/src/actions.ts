@@ -2,6 +2,7 @@ import { fetchWeather, webSearch } from "./web";
 import { audit } from "./audit";
 import { guideAgentSpeechText, runGuideFlow, type GuideResult } from "./guide";
 import type { PressServiceLike } from "./press";
+import type { ReadServiceLike } from "./read";
 import type { TypeServiceLike } from "./type";
 import { taskPlanMessage, validateTaskSteps, type TaskServiceLike, type TaskStep } from "./task";
 import {
@@ -35,6 +36,8 @@ export type Action =
   | { action: "guide_element"; query: string }
   | { action: "press_element"; query: string }
   | { action: "type_element"; query: string; text: string; enter?: boolean }
+  | { action: "read_element"; query: string }
+  | { action: "read_window"; title?: string }
   | { action: "run_task"; steps: TaskStep[] };
 
 /**
@@ -68,7 +71,8 @@ export type ActionCtx = {
   speak?: (text: string) => void; // sesli geri bildirim (TTS)
   press?: PressServiceLike; // press_element: Guide + onay sorusu + bekleyen onay
   type?: TypeServiceLike; // type_element: Guide + onay sorusu + EditableText yazma
-  task?: TaskServiceLike; // run_task: sıralı guide/press/type zinciri
+  read?: ReadServiceLike; // read_element/read_window: AT-SPI Text ile okuma (onay yok)
+  task?: TaskServiceLike; // run_task: sıralı guide/press/type/read zinciri
 };
 
 export function validateAction(raw: any): Action | null {
@@ -110,6 +114,14 @@ export function validateAction(raw: any): Action | null {
       if (typeof raw.text !== "string" || raw.text.length === 0 || raw.text.length > 5000) return null;
       const base = { action: "type_element" as const, query: raw.query.trim().slice(0, 200), text: raw.text };
       return raw.enter === true ? { ...base, enter: true } : base;
+    }
+    case "read_element":
+      return typeof raw.query === "string" && raw.query.trim() ? { action: "read_element", query: raw.query.trim().slice(0, 200) } : null;
+    case "read_window": {
+      if (raw.title === undefined || raw.title === null) return { action: "read_window" };
+      if (typeof raw.title !== "string") return null;
+      const title = raw.title.trim().slice(0, 200);
+      return title ? { action: "read_window", title } : { action: "read_window" };
     }
     case "run_task": {
       const steps = validateTaskSteps(raw.steps);
@@ -200,6 +212,22 @@ export async function runAction(a: Action, ctx: ActionCtx): Promise<ActionResult
       ctx.step?.(r.message, "confirm");
       ctx.speak?.(r.message);
       return { status: "proposed", message: r.message, output: r.output };
+    } catch (e: any) {
+      return { status: "error", message: String(e?.message ?? e) };
+    }
+  }
+  if (a.action === "read_element" || a.action === "read_window") {
+    if (!ctx.read) return { status: "error", message: "Okuma servisi hazır değil" };
+    try {
+      const r = a.action === "read_element" ? await ctx.read.element(a.query) : await ctx.read.window(a.title ?? null);
+      if (r.status === "ok") {
+        ctx.step?.(r.message, "action");
+        ctx.speak?.(r.message);
+        return { status: "executed", message: r.message, output: r.output };
+      }
+      ctx.step?.(r.message, "deny");
+      ctx.speak?.(r.message);
+      return { status: "error", message: r.message, output: r.output };
     } catch (e: any) {
       return { status: "error", message: String(e?.message ?? e) };
     }
@@ -374,6 +402,10 @@ export function describe(a: Action): { kind: ActionKind; summary: string; detail
         summary: `Ekrandaki alana yaz: ${a.query}`,
         detail: `${a.query}: ${a.text.slice(0, 200)}${a.enter ? " [Enter]" : ""}`,
       };
+    case "read_element":
+      return { kind: "info" as ActionKind, summary: `Ekrandaki öğeyi oku: ${a.query}`, detail: a.query };
+    case "read_window":
+      return { kind: "info" as ActionKind, summary: `Pencereyi oku${a.title ? `: ${a.title}` : " (aktif)"}`, detail: a.title ?? "aktif pencere" };
     case "run_task":
       return {
         kind: "info" as ActionKind,

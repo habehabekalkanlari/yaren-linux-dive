@@ -13,6 +13,7 @@
  */
 import { normalizeGuideText, type GuideResult } from "./guide";
 import type { PressReplyOutcome, PressServiceLike } from "./press";
+import type { ReadServiceLike } from "./read";
 import type { TypeReplyOutcome, TypeServiceLike } from "./type";
 
 export const MAX_TASK_STEPS = 5;
@@ -21,7 +22,9 @@ export const TASK_STOP_MESSAGE = "Durdurdum abi.";
 export type TaskStep =
   | { action: "guide_element"; query: string }
   | { action: "press_element"; query: string }
-  | { action: "type_element"; query: string; text: string; enter?: boolean };
+  | { action: "type_element"; query: string; text: string; enter?: boolean }
+  | { action: "read_element"; query: string }
+  | { action: "read_window"; title?: string };
 
 export type TaskIO = {
   session: string | null;
@@ -53,6 +56,7 @@ export type TaskServiceDeps = {
   guide: (query: string) => Promise<{ result: GuideResult; speech: string }>;
   press?: CancellablePress;
   type?: CancellableType;
+  read?: ReadServiceLike;
 };
 
 const str = (v: unknown, max = 200): string | null =>
@@ -61,9 +65,15 @@ const str = (v: unknown, max = 200): string | null =>
 export function validateTaskStep(raw: unknown): TaskStep | null {
   if (!raw || typeof raw !== "object") return null;
   const r = raw as Record<string, unknown>;
-  if (r.action === "guide_element" || r.action === "press_element") {
+  if (r.action === "guide_element" || r.action === "press_element" || r.action === "read_element") {
     const query = str(r.query);
     return query ? { action: r.action, query } : null;
+  }
+  if (r.action === "read_window") {
+    if (r.title === undefined || r.title === null) return { action: "read_window" };
+    if (typeof r.title !== "string") return null;
+    const title = r.title.trim().slice(0, 200);
+    return title ? { action: "read_window", title } : { action: "read_window" };
   }
   if (r.action === "type_element") {
     const query = str(r.query);
@@ -89,6 +99,8 @@ export function validateTaskSteps(raw: unknown): TaskStep[] | null {
 export function taskStepLabel(step: TaskStep): string {
   if (step.action === "guide_element") return `${step.query} nerede`;
   if (step.action === "press_element") return `${step.query} düğmesine bas`;
+  if (step.action === "read_element") return `${step.query} oku`;
+  if (step.action === "read_window") return step.title ? `${step.title} penceresini oku` : "bu pencereyi oku";
   return `${step.query} alanına ${JSON.stringify(step.text)} yaz${step.enter ? " ve Enter'a bas" : ""}`;
 }
 
@@ -194,6 +206,29 @@ export class TaskService implements TaskServiceLike {
           this.emit(io, msg, "deny", task.session);
           return { outcome: "failed", message: msg };
         }
+        task.next = index + 1;
+        this.emit(io, `${index + 1}. adım tamam abi`, "action", task.session);
+        continue;
+      }
+
+      if (step.action === "read_element" || step.action === "read_window") {
+        if (!this.deps.read) {
+          const msg = `${index + 1}. adımda durdum abi: Okuma servisi hazır değil.`;
+          this.remove(task);
+          this.emit(io, msg, "deny", task.session);
+          return { outcome: "failed", message: msg };
+        }
+        const r = step.action === "read_element"
+          ? await this.deps.read.element(step.query)
+          : await this.deps.read.window(step.title ?? null);
+        if (!this.active.includes(task)) return { outcome: "cancelled", message: TASK_STOP_MESSAGE };
+        if (r.status !== "ok") {
+          const msg = `${index + 1}. adımda durdum abi: ${r.message}`;
+          this.remove(task);
+          this.emit(io, msg, "deny", task.session);
+          return { outcome: "failed", message: msg };
+        }
+        this.emit(io, r.message, "action", task.session);
         task.next = index + 1;
         this.emit(io, `${index + 1}. adım tamam abi`, "action", task.session);
         continue;

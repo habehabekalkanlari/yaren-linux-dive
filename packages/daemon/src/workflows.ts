@@ -107,8 +107,9 @@ export function workflowBlockReason(sentence: string, steps: TaskStep[]): string
   const raw = String(sentence ?? "");
   if (redact(raw) !== raw) return "sır içeriyor";
   for (const step of steps) {
-    if (redact(step.query) !== step.query) return "sır içeriyor";
-    const q = normalizeGuideText(step.query);
+    const query = "query" in step ? step.query : step.title ?? "";
+    if (redact(query) !== query) return "sır içeriyor";
+    const q = normalizeGuideText(query);
     if (/sifre|parola|password|passwd/.test(q)) return "şifre alanı";
     if (step.action === "press_element" && isDangerousPressLabel(step.query)) return "tehlikeli etiket";
     if (step.action === "type_element") {
@@ -129,9 +130,15 @@ type FileShape = { version: 1; workflows: Workflow[] };
 function asStep(raw: unknown): TaskStep | null {
   if (!raw || typeof raw !== "object") return null;
   const r = raw as Record<string, unknown>;
+  if (r.action === "read_window") {
+    const title = typeof r.title === "string" ? r.title.trim().slice(0, 200) : "";
+    return title ? { action: "read_window", title } : { action: "read_window" };
+  }
   const q = typeof r.query === "string" ? r.query.trim() : "";
   if (!q) return null;
-  if (r.action === "guide_element" || r.action === "press_element") return { action: r.action, query: q.slice(0, 200) };
+  if (r.action === "guide_element" || r.action === "press_element" || r.action === "read_element") {
+    return { action: r.action, query: q.slice(0, 200) };
+  }
   if (r.action === "type_element") {
     if (typeof r.text !== "string" || !r.text) return null;
     const base = { action: "type_element" as const, query: q.slice(0, 200), text: r.text.slice(0, 200) };

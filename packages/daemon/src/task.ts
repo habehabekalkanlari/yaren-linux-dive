@@ -34,8 +34,13 @@ export type TaskOutcome = {
   message: string;
 };
 
+export type TaskStartOptions = {
+  /** Plan satırının başına eklenir (ör. öğrenilen tarif: "Bunu biliyorum abi."). */
+  planPrefix?: string;
+};
+
 export type TaskServiceLike = {
-  start(steps: TaskStep[], io: TaskIO): Promise<TaskOutcome>;
+  start(steps: TaskStep[], io: TaskIO, opts?: TaskStartOptions): Promise<TaskOutcome>;
   reply(session: string | null, text: string, io?: TaskIO): Promise<TaskOutcome | null>;
   cancel(session: string | null, io?: TaskIO): boolean;
   pendingCount(): number;
@@ -144,7 +149,7 @@ export class TaskService implements TaskServiceLike {
     this.deps.type?.cancel?.(session);
   }
 
-  async start(steps: TaskStep[], io: TaskIO): Promise<TaskOutcome> {
+  async start(steps: TaskStep[], io: TaskIO, opts: TaskStartOptions = {}): Promise<TaskOutcome> {
     const valid = validateTaskSteps(steps);
     if (!valid) {
       const tooMany = Array.isArray(steps) && steps.length > MAX_TASK_STEPS;
@@ -155,7 +160,8 @@ export class TaskService implements TaskServiceLike {
     this.clearForSession(io.session);
     const task: ActiveTask = { session: io.session, steps: valid, next: 0, waiting: null };
     this.active.push(task);
-    this.emit(io, taskPlanMessage(valid), "info", task.session);
+    const plan = taskPlanMessage(valid);
+    this.emit(io, opts.planPrefix ? `${opts.planPrefix} ${plan}` : plan, "info", task.session);
     return this.advance(task, io);
   }
 

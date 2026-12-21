@@ -74,6 +74,7 @@
   Super+Space bağlamı LLM sistem istemine enjekte edilir. GNOME Eval / xdotool / xwininfo / mss yasak.
 - PTY (pty-manager.ts): WS /terminal/:id; kabuk çıkışı ya da DELETE → dinleyicilere null → WS 1000 kapanır; UI yeni
   `/terminal/create` ile otomatik yeniden bağlanır (daemon restart sonrası taze oturum).
+- İş akışı hafızası (workflows.ts): başarılı run_task zinciri bitince (yalnızca type_element içeriyorsa; sır/şifre/tehlikeli etiket/yıkıcı fiil yoksa) kullanıcıya öğrenme sorusu sorulur; `öğren/evet` → `DATA_DIR/workflows.json` (atomik, 600). type metni `{metin}` yer tutucusudur, gerçek metin diske yazılmaz. Kullanıcı aynı cümleyi farklı parametreyle söylerse tam kalıp + Türkçe normalize ile eşleşir, zincir model olmadan aynen çalışır (parametre özgün metniyle geri gelir); bulanık eşleşme yok. `neler öğrendin` / `tarifleri listele` listeler; `şunu unut: ...` onayla siler; tariften çalışıp başarısız olan zincir `Tarif tutmadı abi` der. `GET /workflows` listeler, `DELETE /workflows/:id` siler (404: `Tarif yok`); tariften çalışan zincirin planı `Bunu biliyorum abi.` önekiyle söylenir. Test: `workflows.test.ts`.
 - Akıl yürütme (reasoning): model `<think>...</think>` ya da sağlayıcı thinking/reasoning_content döndürürse ana cevaptan
   ayrılır → yalnızca SSE `reasoning`/`reasoning_end` ile UI'daki "Akıl Yürütme - X.Xsn" çekmecesine gider (varsayılan kapalı;
   JetBrains Mono, bg #202020, 1px #383838, vurgu #ff7b00). DB'ye, audit.log'a, session.json'a YAZILMAZ; sayfa yenilenince gider.

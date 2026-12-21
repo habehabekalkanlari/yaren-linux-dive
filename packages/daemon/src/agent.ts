@@ -22,6 +22,7 @@ import type { GuideResult } from "./guide";
 import type { PressServiceLike } from "./press";
 import type { TypeServiceLike } from "./type";
 import type { TaskServiceLike } from "./task";
+import type { WorkflowService } from "./workflows";
 
 export type Emit = (event: string, data: unknown) => void;
 
@@ -169,6 +170,8 @@ export type Deps = {
   type?: TypeServiceLike;
   /** run_task servisi (sıralı guide/press/type zinciri). */
   task?: TaskServiceLike;
+  /** İş akışı hafızası: başarılı zincirleri öğrenme teklifi, tarif eşleştirme, unutma/listeleme. */
+  workflows?: WorkflowService;
   speak?: (text: string) => void;
 };
 type Req = { session: string; text: string; capture?: boolean; origin?: "voice" | "schedule" | "multi"; reasoning?: unknown };
@@ -222,17 +225,47 @@ export async function runChat(deps: Deps, req: Req, emit: Emit, signal: AbortSig
   for (const f of parsed.files) step(f.content !== null ? `@${f.path} eklendi` : `@${f.path} eklenmedi: ${f.error}`, f.content !== null ? "file" : "deny");
   for (const sk of parsed.skills) step(sk.content ? `$${sk.name} becerisi yüklendi` : `$${sk.name} becerisi bulunamadı`, "skill");
 
+  const wfIo = { step, speak: deps.speak };
+
   // Bekleyen run_task zinciri: onay/iptal yanıtı ise zinciri sürdür ya da durdur.
   if (parsed.text && deps.task) {
     const handled = await deps.task.reply(s.id, parsed.text, { session: s.id, step, speak: deps.speak });
-    if (handled) return emit("done", { reason: "task" });
+    if (handled) {
+      deps.workflows?.finishTask(s.id, handled.outcome, wfIo);
+      return emit("done", { reason: "task" });
+    }
+  }
+
+  // Bekleyen öğrenme/unutma onayı ("öğren/evet" ya da "yok/vazgeç").
+  if (parsed.text && deps.workflows) {
+    const wfReply = await deps.workflows.reply(s.id, parsed.text, wfIo);
+    if (wfReply) return emit("done", { reason: "workflow" });
+  }
+
+  // "şunu unut: ..." → tarif silme onayı; "neler öğrendin" → tarif listesi.
+  if (parsed.text && deps.workflows) {
+    if (deps.workflows.requestForget(s.id, parsed.text, wfIo)) return emit("done", { reason: "workflow" });
+    if (deps.workflows.listIntent(s.id, parsed.text, wfIo)) return emit("done", { reason: "workflow" });
+  }
+
+  // Öğrenilmiş tarif tam kalıba uyuyorsa zinciri model olmadan aynen çalıştır (parametreler yerleşir).
+  if (parsed.text && deps.task && deps.workflows) {
+    const matched = deps.workflows.match(parsed.text);
+    if (matched) {
+      deps.workflows.trackTask(s.id, parsed.text, matched.steps, matched.workflow.id);
+      const r = await deps.task.start(matched.steps, { session: s.id, step, speak: deps.speak }, { planPrefix: "Bunu biliyorum abi." });
+      if (r.outcome !== "awaiting") deps.workflows.finishTask(s.id, r.outcome, wfIo);
+      return emit("done", { reason: "task", outcome: r.outcome });
+    }
   }
 
   // Birleşik cümle ("... yaz ve ... bas" gibi) deterministik zincir üretir; tek adımlı cümleler eskisi gibi tek araçta kalır.
   if (parsed.text && deps.task) {
     const taskIntent = extractTaskIntent(parsed.text);
     if (taskIntent) {
+      deps.workflows?.trackTask(s.id, parsed.text, taskIntent.steps, null);
       const r = await deps.task.start(taskIntent.steps, { session: s.id, step, speak: deps.speak });
+      if (r.outcome !== "awaiting") deps.workflows?.finishTask(s.id, r.outcome, wfIo);
       return emit("done", { reason: "task", outcome: r.outcome });
     }
   }

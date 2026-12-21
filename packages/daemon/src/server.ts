@@ -48,10 +48,13 @@ import { guideAgentSpeechText, lookupGuide, pressAtspiNode, runGuideFlow, typeAt
 import { PressService, type PressReplyOutcome } from "./press";
 import { TypeService, type TypeReplyOutcome } from "./type";
 import { TaskService } from "./task";
+import { WorkflowService, WorkflowStore } from "./workflows";
 
 const VERSION = "0.1.0";
 const db = openDb();
 const memory = new MemoryStore(memoryPath());
+/** İş akışı hafızası: başarılı run_task zincirlerinden öğrenilen tarifler (DATA_DIR/workflows.json). */
+const workflows = new WorkflowService(new WorkflowStore(join(DATA_DIR, "workflows.json")));
 
 /* ---------- olay yayını (UI'nın /events SSE aboneleri) ---------- */
 const subscribers = new Set<(ev: string, data: unknown) => void>();
@@ -227,6 +230,7 @@ const deps = {
   press: pressService,
   type: typeService,
   task: taskServiceRef,
+  workflows,
   speak: sayOut,
 };
 const multiruns = new MultiRuns(deps);
@@ -248,12 +252,16 @@ const briefing = new BriefingService(
  */
 async function handleVoiceSkill(text: string) {
   // Sesli onay/iptal/dur: bekleyen run_task zincirini sürdür veya durdur.
-  const taskReply = await taskServiceRef.reply(null, text, {
+  const voiceIo = {
     session: null,
-    step: (msg, kind, session) => presentTaskStep(session ?? null, msg, kind),
+    step: (msg: string, kind?: string, session?: string | null) => presentTaskStep(session ?? null, msg, kind),
     speak: sayOut,
-  });
-  if (taskReply) return;
+  };
+  const taskReply = await taskServiceRef.reply(null, text, voiceIo);
+  if (taskReply) {
+    workflows.finishTask(null, taskReply.outcome, { step: voiceIo.step, speak: sayOut });
+    return;
+  }
   // Sesli "yaz/evet/onayla" ya da "yok/vazgeç/Esc": bekleyen type_element onayını çöz.
   const typeReply = await typeService.reply(null, text);
   if (typeReply) {
@@ -1010,6 +1018,8 @@ on("POST", "/confirm/reply", async (req) => {
 });
 /* ---- press_element: bekleyen basma onayı ---- */
 /* ---- run_task: bekleyen görev zinciri ---- */
+on("GET", "/workflows", () => json({ workflows: workflows.list() }));
+on("DELETE", "/workflows/:id", (_r, _u, [id]) => (workflows.remove(id) ? json({ ok: true }) : bad("Tarif yok", 404)));
 on("GET", "/task/pending", () => json({ pending: taskServiceRef.pendingCount() }));
 on("POST", "/task/cancel", async (req) => {
   const b = await body(req);

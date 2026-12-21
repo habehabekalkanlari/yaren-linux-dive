@@ -15,6 +15,8 @@ Yaren Guide — AT-SPI erişilebilirlik ağacını SADECE OKUR; isteğe bağlı 
 - --read-window [--title ...]: pencereyi (başlık yoksa aktif/öndeki) tarar; görünür
   label/text/entry/heading/link/button metinlerini sırayla toplar (en fazla 4000
   karakter, tekrar/boş atlanır, şifre alanları atlanır). JSON: aynı alanlar + items.
+- --windows: görünür pencerelerin başlıklarını ve aktif pencere başlığını döner.
+  JSON: {"ok": true, "windows": [...], "active": "..."}.
 - Varsayılan mod yalnızca öğe adı, rolü ve ekran dikdörtgeni döner.
 """
 import json
@@ -29,6 +31,7 @@ DEADLINE_SECONDS = 5.0
 PRESS_DEADLINE_SECONDS = 8.0
 TYPE_DEADLINE_SECONDS = 9.0
 READ_DEADLINE_SECONDS = 9.0
+WINDOWS_DEADLINE_SECONDS = 2.0
 MAX_READ_CHARS = 4000
 ACTION_IFACE = "org.a11y.atspi.Action"
 EDITABLE_IFACE = "org.a11y.atspi.EditableText"
@@ -85,6 +88,8 @@ def parse_cli(argv):
             mode = "read"
         elif a == "--read-window":
             mode = "read-window"
+        elif a == "--windows":
+            mode = "windows"
         elif a == "--title" and i + 1 < len(argv):
             i += 1
             want_title = argv[i]
@@ -115,6 +120,7 @@ def main() -> int:
     type_mode = mode == "type"
     read_mode = mode == "read"
     read_window_mode = mode == "read-window"
+    windows_mode = mode == "windows"
     scan_mode = press_mode or type_mode or read_mode
     try:
         import gi
@@ -128,6 +134,7 @@ def main() -> int:
         PRESS_DEADLINE_SECONDS if press_mode
         else TYPE_DEADLINE_SECONDS if type_mode
         else READ_DEADLINE_SECONDS if (read_mode or read_window_mode)
+        else WINDOWS_DEADLINE_SECONDS if windows_mode
         else DEADLINE_SECONDS
     )
     try:
@@ -958,7 +965,7 @@ def main() -> int:
     electron_roots = [rp for rp in root_list if rp[0] and rp[1] and get_prop(rp[0], rp[1], "Name") == "electron"]
     other_roots = [rp for rp in root_list if rp not in electron_roots]
     root_list = electron_roots + list(reversed(other_roots))
-    if not read_window_mode:
+    if not read_window_mode and not windows_mode:
         for dest, path in root_list:
             if dest and path:
                 walk(dest, path, 0, ())
@@ -974,6 +981,20 @@ def main() -> int:
         return 0
     if read_window_mode:
         print(json.dumps(read_window(), ensure_ascii=False))
+        return 0
+    if windows_mode:
+        windows = find_window_nodes()
+        active = None
+        for w in windows:
+            words_ = w.get("state") or []
+            if has_bit(words_, 1) or has_bit(words_, 12):
+                active = w.get("name") or ""
+                break
+        print(json.dumps({
+            "ok": True,
+            "windows": [w.get("name") or "" for w in windows],
+            "active": active,
+        }, ensure_ascii=False))
         return 0
 
     print(json.dumps({"ok": True, "query": query, "nodes": nodes}, ensure_ascii=False))

@@ -38,6 +38,16 @@ function noteWindow(w: ActiveWindow) {
   if (w.ok && !isSelf(w)) lastForeign = { win: w, at: Date.now() };
 }
 
+/**
+ * Bellekteki son aktif pencere başlığı (watcher'dan, <1ms). Süreç/journalk başlatmaz.
+ * KDE Wayland'de AT-SPI pencere düğümleri ACTIVE/FOCUSED durumu vermediğinde yedek.
+ */
+export function cachedActiveWindowTitle(): string | null {
+  if (watcherWin?.ok && watcherWin.title) return watcherWin.title;
+  if (lastForeign && Date.now() - lastForeign.at < 10 * 60_000 && lastForeign.win.title) return lastForeign.win.title;
+  return null;
+}
+
 async function kwinUnload(name: string) {
   await run(["gdbus", "call", "--session", "--dest", "org.kde.KWin", "--object-path", "/Scripting", "--method", "org.kde.kwin.Scripting.unloadScript", name], { timeoutMs: 2000 });
 }

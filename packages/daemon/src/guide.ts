@@ -5,6 +5,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { HELPERS_DIR } from "./config";
+import type { WindowSnapshot } from "./settle";
 
 export interface GuideNode {
   name: string;
@@ -611,6 +612,13 @@ export interface ReadWindowOptions {
   timeoutMs?: number;
 }
 
+export interface WindowListOptions {
+  env?: Record<string, string | undefined>;
+  helperPath?: string;
+  python?: string;
+  timeoutMs?: number;
+}
+
 async function runAtspiHelper(
   helperPath: string,
   pythonOpt: string | undefined,
@@ -710,6 +718,27 @@ export async function readAtspiWindow(title?: string | null, opts: ReadWindowOpt
     };
   } catch (e) {
     return { ok: false, found: false, reason: "helper_error", detail: String((e as Error)?.message ?? e) };
+  }
+}
+
+/**
+ * AT-SPI görünür pencere başlıkları + aktif pencere başlığı.
+ * Hata olursa null döner; çağıran bekleme kararını buna göre verir (zincir durmaz).
+ */
+export async function listAtspiWindows(opts: WindowListOptions = {}): Promise<WindowSnapshot | null> {
+  const env = opts.env ?? process.env;
+  const helperPath = opts.helperPath ?? join(HELPERS_DIR, "atspi_guide.py");
+  if (!existsSync(helperPath)) return null;
+  try {
+    const { parsed } = await runAtspiHelper(helperPath, opts.python, ["--windows"], env, opts.timeoutMs ?? 3000);
+    if (!parsed) return null;
+    const titles = Array.isArray(parsed.windows)
+      ? parsed.windows.filter((w: unknown): w is string => typeof w === "string")
+      : [];
+    const active = typeof parsed.active === "string" && parsed.active ? parsed.active : null;
+    return { titles, active };
+  } catch {
+    return null;
   }
 }
 

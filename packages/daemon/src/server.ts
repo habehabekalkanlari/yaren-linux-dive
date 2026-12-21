@@ -14,7 +14,7 @@ import { listSkills, SLASH_COMMANDS } from "./composer";
 import { ALLOWED_HOSTS, ALLOWED_ORIGINS, AUDIT_PATH, CONTEXT_WARN_TOKENS, DATA_DIR, HOST, PORT, UI_DIST, WORKTREE_ROOT } from "./config";
 import { getSetting, openDb, setSetting } from "./db";
 import { activeWindow, captureScreen, lastPointerPosition, readScreenGeometry, rememberForeignWindow, screenScale, which, ydotoolStatus } from "./desktop";
-import { sniffContext, startWindowWatcher, stopWindowWatcher } from "./context-sniffer";
+import { cachedActiveWindowTitle, sniffContext, startWindowWatcher, stopWindowWatcher } from "./context-sniffer";
 import { status as gitStatus } from "./git";
 import { listAllTools, stopAllMcp } from "./mcp";
 import { describeError, listModels } from "./models";
@@ -45,7 +45,7 @@ import { SPEC_TIMING, predictSpeculativeIntent, preparePlan, speculativePrewarmE
 import { classifyConfirmationReply } from "./safety";
 import { cancelTts, getEchoState, setTtsEmitter, speakTts, tts, ttsStatus } from "./tts";
 import { DEFAULT_ECHO_GRACE_MS, shouldDropTranscript } from "./echo-guard";
-import { guideAgentSpeechText, lookupGuide, pressAtspiNode, readAtspiNode, readAtspiWindow, runGuideFlow, typeAtspiNode } from "./guide";
+import { guideAgentSpeechText, listAtspiWindows, lookupGuide, pressAtspiNode, readAtspiNode, readAtspiWindow, runGuideFlow, typeAtspiNode } from "./guide";
 import { PressService, type PressReplyOutcome } from "./press";
 import { ReadService } from "./read";
 import { TypeService, type TypeReplyOutcome } from "./type";
@@ -199,6 +199,14 @@ const taskServiceRef = new TaskService({
   press: pressService,
   type: typeService,
   read: readService,
+  settle: {
+    probe: async () => {
+      const snap = await listAtspiWindows();
+      if (!snap || snap.active) return snap;
+      // KDE Wayland: AT-SPI pencere rolü ACTIVE/FOCUSED vermez; watcher'daki aktif başlık yedek.
+      return { ...snap, active: cachedActiveWindowTitle() };
+    },
+  },
 });
 taskService = taskServiceRef;
 

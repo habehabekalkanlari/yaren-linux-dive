@@ -7,6 +7,8 @@
  * - press/type adımları mevcut onay akışını kullanır; onay beklenirken zincir durur.
  * - Bir adım bulunamadı / basılamıyor / yazılamıyor diye başarısız olursa zincir durur,
  *   hangi adımda neden durduğu söylenir; sonraki adımlara geçilmez.
+ * - Onaylı press/type adımından sonra sıradaki adım varsa kısa yerleşme beklemesi yapılır
+ *   (pencere listesi iki yoklamada aynı olana kadar, en fazla 3 sn). Tek adımda bekleme yok.
  * - "dur" / "iptal" / Esc (veya /task/cancel) bekleyen onayı ve zinciri iptal eder:
  *   "Durdurdum abi."
  * - Şifre alanlarına asla dokunulmaz (PressService/TypeService kuralları aynen geçerli).
@@ -14,6 +16,7 @@
 import { normalizeGuideText, type GuideResult } from "./guide";
 import type { PressReplyOutcome, PressServiceLike } from "./press";
 import type { ReadServiceLike } from "./read";
+import { WINDOW_WAIT_NOTICE, waitForSettle, type SettleConfig } from "./settle";
 import type { TypeReplyOutcome, TypeServiceLike } from "./type";
 
 export const MAX_TASK_STEPS = 5;
@@ -57,6 +60,8 @@ export type TaskServiceDeps = {
   press?: CancellablePress;
   type?: CancellableType;
   read?: ReadServiceLike;
+  /** Adım arası yerleşme beklemesi; probe yoksa bekleme yapılmaz. */
+  settle?: SettleConfig;
 };
 
 const str = (v: unknown, max = 200): string | null =>
@@ -122,6 +127,8 @@ type ActiveTask = {
   steps: TaskStep[];
   next: number;
   waiting: Waiting | null;
+  /** Yerleşme beklemesi sürerken iptali anında iletir (dur/iptal/Esc). */
+  abort: AbortController | null;
 };
 
 export class TaskService implements TaskServiceLike {
@@ -155,7 +162,10 @@ export class TaskService implements TaskServiceLike {
 
   private clearForSession(session: string | null): void {
     for (let i = this.active.length - 1; i >= 0; i--) {
-      if (session === null || this.active[i].session === session) this.active.splice(i, 1);
+      if (session === null || this.active[i].session === session) {
+        this.active[i].abort?.abort();
+        this.active.splice(i, 1);
+      }
     }
     this.deps.press?.cancel?.(session);
     this.deps.type?.cancel?.(session);
@@ -170,7 +180,7 @@ export class TaskService implements TaskServiceLike {
       return { outcome: "failed", message: msg };
     }
     this.clearForSession(io.session);
-    const task: ActiveTask = { session: io.session, steps: valid, next: 0, waiting: null };
+    const task: ActiveTask = { session: io.session, steps: valid, next: 0, waiting: null, abort: null };
     this.active.push(task);
     const plan = taskPlanMessage(valid);
     this.emit(io, opts.planPrefix ? `${opts.planPrefix} ${plan}` : plan, "info", task.session);
@@ -330,7 +340,33 @@ export class TaskService implements TaskServiceLike {
 
     task.next = waiting.stepIndex + 1;
     this.emit(ctx, `${n}. adım tamam abi`, "action", emitSession);
+    if (task.next < task.steps.length) {
+      const keepGoing = await this.settleBeforeNext(task, ctx, emitSession);
+      if (!keepGoing) return { outcome: "cancelled", message: TASK_STOP_MESSAGE };
+    }
     return this.advance(task, ctx);
+  }
+
+  /**
+   * Yalnızca zincir içinde, press/type sonrası ve sıradaki adım varken çağrılır.
+   * Bekleme iptal edilirse false döner; zincir durur. Hata zinciri durdurmaz.
+   */
+  private async settleBeforeNext(task: ActiveTask, io: TaskIO, session: string | null | undefined): Promise<boolean> {
+    if (!this.active.includes(task)) return false;
+    const controller = new AbortController();
+    task.abort = controller;
+    try {
+      const r = await waitForSettle({
+        ...this.deps.settle,
+        signal: controller.signal,
+        onNotice: () => this.emit(io, WINDOW_WAIT_NOTICE, "info", session),
+      });
+      return !r.cancelled && this.active.includes(task);
+    } catch {
+      return this.active.includes(task);
+    } finally {
+      if (task.abort === controller) task.abort = null;
+    }
   }
 
   /** Elle iptal (/task/cancel, Esc veya "dur"/"iptal"): zincir + bekleyen onay. */
@@ -339,6 +375,7 @@ export class TaskService implements TaskServiceLike {
     const target = task?.session ?? session;
     let cancelled = false;
     if (task) {
+      task.abort?.abort();
       this.remove(task);
       cancelled = true;
     }

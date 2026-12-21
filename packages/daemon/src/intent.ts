@@ -3,6 +3,7 @@
  * Deterministik sezgi: böyle bir istekte ajan önce ekran görüntüsü alır (koordinat istemez).
  * Koordinat zaten verilmişse (ör. "100,200'e tıkla") ekran görüntüsü gerekmez.
  */
+import type { TaskStep } from "./task";
 const UI_INTENT: RegExp[] = [
   /\b(bas|basar|basın|basınız)\b/i,
   /tıkla/i,
@@ -195,4 +196,43 @@ export function extractTypeIntent(text: string): TypeIntent | null {
 
 export function isTypeIntent(text: string): boolean {
   return extractTypeIntent(text) !== null;
+}
+
+/* ---------------- run_task: birleşik cümle → sıralı adım zinciri ---------------- */
+
+export type TaskIntent = { steps: TaskStep[] };
+
+function parseSingleTaskStep(raw: string): TaskStep | null {
+  const t = raw.trim();
+  if (!t) return null;
+  const g = extractGuideQuery(t);
+  if (g) return { action: "guide_element", query: g };
+  const p = extractPressQuery(t);
+  if (p) return { action: "press_element", query: p };
+  const ty = extractTypeIntent(t);
+  if (ty) return { action: "type_element", query: ty.query, text: ty.text, ...(ty.enter ? { enter: true } : {}) };
+  return null;
+}
+
+/**
+ * "Arama kutusuna kediler yaz ve enter'a bas", "Deneme alanına kediler yaz ve
+ * Yenile düğmesine bas" gibi birleşik cümleleri sıralı görev zincirine çevirir.
+ * Tek adımlık cümlelerde null döner; onlar eskisi gibi tek araçta kalır.
+ * Her parça guide_element / press_element / type_element'ten biri olmalıdır.
+ */
+export function extractTaskIntent(text: string): TaskIntent | null {
+  const raw = String(text ?? "").replace(/[’‘]/g, "'").trim();
+  if (!raw || raw.startsWith("/")) return null;
+  // Bağlaçlar: "ve", "sonra", "ardından", "ve sonra" (virgülle birlikte olabilir).
+  const parts = raw
+    .split(/(?:\s+|,\s*)(?:ve\s+sonra|ve|sonra|ardından)\s+/iu)
+    .map((p) => p.trim());
+  if (parts.length < 2 || parts.some((p) => !p)) return null;
+  const steps: TaskStep[] = [];
+  for (const part of parts) {
+    const step = parseSingleTaskStep(part);
+    if (!step) return null;
+    steps.push(step);
+  }
+  return { steps };
 }

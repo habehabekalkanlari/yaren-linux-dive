@@ -2,6 +2,7 @@ import { audit } from "./audit";
 import { guideAgentSpeechText, runGuideFlow, type GuideResult } from "./guide";
 import type { PressServiceLike } from "./press";
 import type { TypeServiceLike } from "./type";
+import { taskPlanMessage, validateTaskSteps, type TaskServiceLike, type TaskStep } from "./task";
 import {
   execInput,
   inputCommandText,
@@ -30,7 +31,8 @@ export type Action =
   | { action: "mcp"; server: string; tool: string; args?: unknown }
   | { action: "guide_element"; query: string }
   | { action: "press_element"; query: string }
-  | { action: "type_element"; query: string; text: string; enter?: boolean };
+  | { action: "type_element"; query: string; text: string; enter?: boolean }
+  | { action: "run_task"; steps: TaskStep[] };
 
 /**
  * Koordinat uzayı — TEK KAYNAK. Model eyleme ne yazdıysa sistem onu uygular, çift çeviri yapmaz:
@@ -63,6 +65,7 @@ export type ActionCtx = {
   speak?: (text: string) => void; // sesli geri bildirim (TTS)
   press?: PressServiceLike; // press_element: Guide + onay sorusu + bekleyen onay
   type?: TypeServiceLike; // type_element: Guide + onay sorusu + EditableText yazma
+  task?: TaskServiceLike; // run_task: sıralı guide/press/type zinciri
 };
 
 export function validateAction(raw: any): Action | null {
@@ -101,6 +104,10 @@ export function validateAction(raw: any): Action | null {
       const base = { action: "type_element" as const, query: raw.query.trim().slice(0, 200), text: raw.text };
       return raw.enter === true ? { ...base, enter: true } : base;
     }
+    case "run_task": {
+      const steps = validateTaskSteps(raw.steps);
+      return steps ? { action: "run_task", steps } : null;
+    }
   }
   return null;
 }
@@ -127,6 +134,18 @@ function inputPlans(a: Action): InputPlan[] {
  *  4) çalıştır → audit.log
  */
 export async function runAction(a: Action, ctx: ActionCtx): Promise<ActionResult> {
+  if (a.action === "run_task") {
+    if (!ctx.task) return { status: "error", message: "Görev zinciri servisi hazır değil" };
+    try {
+      const r = await ctx.task.start(a.steps, { session: ctx.session ?? null, step: ctx.step, speak: ctx.speak });
+      if (r.outcome === "awaiting") return { status: "proposed", message: r.message };
+      if (r.outcome === "cancelled") return { status: "denied", message: r.message };
+      if (r.outcome === "failed") return { status: "error", message: r.message };
+      return { status: "executed", message: r.message };
+    } catch (e: any) {
+      return { status: "error", message: String(e?.message ?? e) };
+    }
+  }
   if (a.action === "guide_element") {
     try {
       const r = ctx.guide
@@ -324,6 +343,12 @@ export function describe(a: Action): { kind: ActionKind; summary: string; detail
         kind: "info" as ActionKind,
         summary: `Ekrandaki alana yaz: ${a.query}`,
         detail: `${a.query}: ${a.text.slice(0, 200)}${a.enter ? " [Enter]" : ""}`,
+      };
+    case "run_task":
+      return {
+        kind: "info" as ActionKind,
+        summary: `Görev zinciri (${a.steps.length} adım)`,
+        detail: taskPlanMessage(a.steps),
       };
     case "mcp":
       return { kind: "mcp", summary: `MCP aracı: ${a.server}/${a.tool}`, detail: JSON.stringify(a.args ?? {}, null, 2).slice(0, 2000) };

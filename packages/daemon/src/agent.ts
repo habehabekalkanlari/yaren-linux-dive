@@ -6,7 +6,7 @@ import { audit } from "./audit";
 import { parseComposer, SLASH_COMMANDS } from "./composer";
 import { captureScreen, readScreenGeometry, type Capture, type ScreenGeometry } from "./desktop";
 import { formatContextForPrompt, sniffContext, type ContextPayload } from "./context-sniffer";
-import { hasExplicitCoords, needsScreenFor, extractGuideQuery, extractPressQuery, extractTypeIntent, type TypeIntent } from "./intent";
+import { hasExplicitCoords, needsScreenFor, extractGuideQuery, extractPressQuery, extractTypeIntent, extractTaskIntent, type TypeIntent } from "./intent";
 import { parseReasoningMode, REASONING_DIRECTIVE, ThinkSplitter, type ReasoningMode } from "./reasoning";
 import { isExplicitRoutineSendAuthorized } from "./safety";
 import { estimateTokens, NoModelError, resolveModel, streamChat, type ChatMsg } from "./models";
@@ -20,6 +20,7 @@ import type { Sessions } from "./sessions";
 import type { GuideResult } from "./guide";
 import type { PressServiceLike } from "./press";
 import type { TypeServiceLike } from "./type";
+import type { TaskServiceLike } from "./task";
 
 export type Emit = (event: string, data: unknown) => void;
 
@@ -82,6 +83,7 @@ function systemPrompt(o: {
     ...(o.typeIntent
       ? [`Kullanıcı ekrandaki bir alana yazmak istiyor: "${o.typeIntent.query}" alanına ${JSON.stringify(o.typeIntent.text)}${o.typeIntent.enter ? " yazıp Enter'a basılmasını istiyor" : " yazılmasını istiyor"}. Bu istek için type_element aracını kullan: {"action":"type_element","query":${JSON.stringify(o.typeIntent.query)},"text":${JSON.stringify(o.typeIntent.text)}${o.typeIntent.enter ? ',"enter":true' : ""}}. Fare/klavye kullanma; onay sorusunu araç sorar.`]
       : []),
+    "Görev zinciri aracı (run_task): Birden çok ekran adımını sırayla çalıştırmak için kullanılır (en fazla 5 adım). Her adım guide_element, press_element veya type_element ve parametrelerinden biridir. Kullanıcı \"Arama kutusuna kediler yaz ve enter'a bas\" gibi birleşik bir istek söylerse SADECE {\"action\":\"run_task\",\"steps\":[{\"action\":\"type_element\",\"query\":\"Arama\",\"text\":\"kediler\"},{\"action\":\"press_element\",\"query\":\"Enter\"}]} bloğunu yaz; onay sorusunu kendin sorma. Tek adımlık isteklerde run_task kullanma, ilgili tek aracı (guide_element/press_element/type_element) kullan. press/type adımlarında onay sorusunu araç sorar; zincir onay beklerken durur.",
     "Her eylem kullanıcının izin kartından geçer; ~/.config, ~/.ssh, ~/.gnupg ve .env dosyaları yasaktır.",
     "file_write dosyaya hemen yazmaz: kullanıcıya diff olarak gösterilir, o Kabul Et derse yazılır. Dosyanın TAM yeni içeriğini ver.",
     ...o.skills.map((s) => `\n# Beceri\n${s}`),
@@ -147,6 +149,8 @@ export type Deps = {
   press?: PressServiceLike;
   /** type_element servisi (onay bekleyen iş + AT-SPI EditableText yazma). */
   type?: TypeServiceLike;
+  /** run_task servisi (sıralı guide/press/type zinciri). */
+  task?: TaskServiceLike;
   speak?: (text: string) => void;
 };
 type Req = { session: string; text: string; capture?: boolean; origin?: "voice" | "schedule" | "multi"; reasoning?: unknown };
@@ -199,6 +203,21 @@ export async function runChat(deps: Deps, req: Req, emit: Emit, signal: AbortSig
   if (req.origin === "schedule") step(`Zamanlanmış görev başladı (dry-run; ${sec.liveMode ? "canlı mod açık ama her eylem izin kartı bekler" : "fare/klavye oynamaz"})`, "info");
   for (const f of parsed.files) step(f.content !== null ? `@${f.path} eklendi` : `@${f.path} eklenmedi: ${f.error}`, f.content !== null ? "file" : "deny");
   for (const sk of parsed.skills) step(sk.content ? `$${sk.name} becerisi yüklendi` : `$${sk.name} becerisi bulunamadı`, "skill");
+
+  // Bekleyen run_task zinciri: onay/iptal yanıtı ise zinciri sürdür ya da durdur.
+  if (parsed.text && deps.task) {
+    const handled = await deps.task.reply(s.id, parsed.text, { session: s.id, step, speak: deps.speak });
+    if (handled) return emit("done", { reason: "task" });
+  }
+
+  // Birleşik cümle ("... yaz ve ... bas" gibi) deterministik zincir üretir; tek adımlı cümleler eskisi gibi tek araçta kalır.
+  if (parsed.text && deps.task) {
+    const taskIntent = extractTaskIntent(parsed.text);
+    if (taskIntent) {
+      const r = await deps.task.start(taskIntent.steps, { session: s.id, step, speak: deps.speak });
+      return emit("done", { reason: "task", outcome: r.outcome });
+    }
+  }
 
   // Bekleyen type_element onayı: "yaz/evet/onayla" veya "yok/vazgeç/Esc" ise model beklemeden uygula.
   if (parsed.text && deps.type) {
@@ -446,6 +465,7 @@ async function converse(o: {
         guide: deps.guide,
         press: deps.press,
         type: deps.type,
+        task: deps.task,
         speak: deps.speak,
       });
       if (r.status === "proposed") {
@@ -457,7 +477,7 @@ async function converse(o: {
       else if (r.status === "denied") step(r.message, "deny");
       emit("action", { action: a, result: r });
       results.push(
-        a.action === "guide_element" || a.action === "press_element" || a.action === "type_element"
+        a.action === "guide_element" || a.action === "press_element" || a.action === "type_element" || a.action === "run_task"
           ? `${a.action}: ${r.status} — ${r.message}${r.output ? `\n${r.output.slice(0, 2000)}` : ""}\nKullanıcıya kısa cevap olarak aynen şunu söyle: ${r.message}`
           : `${a.action}: ${r.status} — ${r.message}${r.output ? `\n${r.output.slice(0, 2000)}` : ""}`,
       );

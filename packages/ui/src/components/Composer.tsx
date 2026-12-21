@@ -77,7 +77,10 @@ export function Composer() {
       e.preventDefault();
       send();
     }
-    if (e.key === "Escape" && streaming) actions.stop();
+    if (e.key === "Escape") {
+      if (streaming) actions.stop();
+      else actions.cancelTask(); // bekleyen onay/zincir varsa "Durdurdum abi."
+    }
   }
 
   return (

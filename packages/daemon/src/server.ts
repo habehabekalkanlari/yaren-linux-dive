@@ -47,6 +47,7 @@ import { DEFAULT_ECHO_GRACE_MS, shouldDropTranscript } from "./echo-guard";
 import { guideAgentSpeechText, lookupGuide, pressAtspiNode, runGuideFlow, typeAtspiNode } from "./guide";
 import { PressService, type PressReplyOutcome } from "./press";
 import { TypeService, type TypeReplyOutcome } from "./type";
+import { TaskService } from "./task";
 
 const VERSION = "0.1.0";
 const db = openDb();
@@ -129,13 +130,24 @@ const sec = new Security(db, broadcast);
 const sessions = new Sessions(db, broadcast);
 const proposals = new Proposals(db, broadcast);
 
+/** Guide akışı: lookup + overlay + ses — /guide, press/type ve run_task zinciri aynı fonksiyonu kullanır. */
+const guideFlow = (query: string) => runGuideFlow(query, { broadcast, speak: sayGuide, speechText: guideAgentSpeechText });
+
+/** run_task zinciri (pressService/typeService'ten sonra atanır; onExpire closure'ı çağrı anında görür). */
+let taskService: TaskService | null = null;
+
+function expiredMessage(base: string, stepNo: number | null): string {
+  return stepNo ? `${stepNo}. adımda durdum abi: ${base}` : base;
+}
+
 /** press_element: Guide ile bul/işaretle → onay sorusu → AT-SPI DoAction → doğrula. */
 const pressService = new PressService({
   lookup: (query) => lookupGuide(query),
   mark: (query, result) => broadcast("guide", { query, ...result }),
   press: (query, target) => pressAtspiNode(query, { target }),
   onExpire: (info) => {
-    const msg = "Onay süresi doldu, basmadım abi.";
+    const stepNo = taskService?.confirmationExpired(info.session, "press") ?? null;
+    const msg = expiredMessage("Onay süresi doldu, basmadım abi.", stepNo);
     if (info.session && sessions.get(info.session)) {
       const id = sessions.addMessage(info.session, "step", msg, { kind: "deny" });
       broadcast("step", { session: info.session, id, text: msg, kind: "deny", at: Date.now() });
@@ -152,7 +164,8 @@ const typeService = new TypeService({
   mark: (query, result) => broadcast("guide", { query, ...result }),
   write: (query, text, target, enter) => typeAtspiNode(query, text, { target, enter }),
   onExpire: (info) => {
-    const msg = "Onay süresi doldu, yazmadım abi.";
+    const stepNo = taskService?.confirmationExpired(info.session, "type") ?? null;
+    const msg = expiredMessage("Onay süresi doldu, yazmadım abi.", stepNo);
     if (info.session && sessions.get(info.session)) {
       const id = sessions.addMessage(info.session, "step", msg, { kind: "deny" });
       broadcast("step", { session: info.session, id, text: msg, kind: "deny", at: Date.now() });
@@ -162,6 +175,25 @@ const typeService = new TypeService({
     sayOut(msg);
   },
 });
+
+/** run_task: guide/press/type adımlarını sırayla çalıştırır; onay beklerken durur. */
+const taskServiceRef = new TaskService({
+  guide: guideFlow,
+  press: pressService,
+  type: typeService,
+});
+taskService = taskServiceRef;
+
+/** Zincir adımlarını sohbete yaz + SSE'ye yayınla (sesli komut / /task/cancel yolu). */
+function presentTaskStep(session: string | null, text: string, kind = "info") {
+  const ev = { session, id: 0, text, kind, at: Date.now() };
+  if (session && sessions.get(session)) {
+    ev.id = sessions.addMessage(session, "step", text, { kind });
+    sessions.touch(session, true);
+    sessions.changed();
+  }
+  broadcast("step", ev);
+}
 
 function presentPressReply(r: PressReplyOutcome) {
   const kind = r.outcome === "approved" ? "action" : "deny";
@@ -191,9 +223,10 @@ const deps = {
   broadcast,
   db,
   proposals,
-  guide: (query: string) => runGuideFlow(query, { broadcast, speak: sayGuide, speechText: guideAgentSpeechText }),
+  guide: guideFlow,
   press: pressService,
   type: typeService,
+  task: taskServiceRef,
   speak: sayOut,
 };
 const multiruns = new MultiRuns(deps);
@@ -214,6 +247,13 @@ const briefing = new BriefingService(
  * Kapalıysa sessiz hata yok: log bas ve normal akış aynen devam etsin.
  */
 async function handleVoiceSkill(text: string) {
+  // Sesli onay/iptal/dur: bekleyen run_task zincirini sürdür veya durdur.
+  const taskReply = await taskServiceRef.reply(null, text, {
+    session: null,
+    step: (msg, kind, session) => presentTaskStep(session ?? null, msg, kind),
+    speak: sayOut,
+  });
+  if (taskReply) return;
   // Sesli "yaz/evet/onayla" ya da "yok/vazgeç/Esc": bekleyen type_element onayını çöz.
   const typeReply = await typeService.reply(null, text);
   if (typeReply) {
@@ -969,6 +1009,18 @@ on("POST", "/confirm/reply", async (req) => {
   return json({ intent: classifyConfirmationReply(String(b.text ?? "")) });
 });
 /* ---- press_element: bekleyen basma onayı ---- */
+/* ---- run_task: bekleyen görev zinciri ---- */
+on("GET", "/task/pending", () => json({ pending: taskServiceRef.pendingCount() }));
+on("POST", "/task/cancel", async (req) => {
+  const b = await body(req);
+  const session = typeof b.session === "string" && b.session ? b.session : null;
+  const cancelled = taskServiceRef.cancel(session, {
+    session,
+    step: (msg, kind, sid) => presentTaskStep(sid ?? session, msg, kind),
+    speak: sayOut,
+  });
+  return json({ cancelled });
+});
 on("GET", "/press/pending", () => json({ pending: pressService.pendingCount() }));
 on("POST", "/press/cancel", async (req) => {
   const b = await body(req);

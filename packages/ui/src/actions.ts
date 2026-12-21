@@ -176,11 +176,20 @@ export const actions = {
     set({ reasoningMode: mode });
   },
 
+  /** Bekleyen run_task zincirini + onayını iptal et (Esc / Durdur). */
+  async cancelTask() {
+    const id = get().activeId;
+    if (id) await api("/task/cancel", { body: { session: id } }).catch(() => {});
+  },
+
   /** Durdur: yerel bağlantıyı kes + daemon'a stop. Daemon AbortController ile model akışını keser. */
   async stop() {
     const id = get().activeId;
     streamCtrl?.abort();
-    if (id) await api("/chat/stop", { body: { session: id } }).catch(() => {});
+    if (id) {
+      await api("/chat/stop", { body: { session: id } }).catch(() => {});
+      await api("/task/cancel", { body: { session: id } }).catch(() => {});
+    }
     await actions.pauseAgent().catch(() => false);
     set({ streaming: false });
   },

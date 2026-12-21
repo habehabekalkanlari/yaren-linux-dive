@@ -192,6 +192,7 @@ def main() -> int:
     nodes = []
     visited = set()
     count = 0
+    early_exact = False
 
     def state_visible(state):
         # AT-SPI states: showing=24, visible=29
@@ -309,9 +310,9 @@ def main() -> int:
         return x, y, size[0], size[1]
 
     def walk(dest, path, depth, ancestors=()):
-        nonlocal count
+        nonlocal count, early_exact
         node_limit = 2500 if type_mode else MAX_NODES
-        if depth > MAX_DEPTH or count >= node_limit or time.monotonic() > deadline:
+        if early_exact or depth > MAX_DEPTH or count >= node_limit or time.monotonic() > deadline:
             return
         key = (dest, path)
         if key in visited or not dest or not path:
@@ -331,31 +332,53 @@ def main() -> int:
             name = get_prop(dest, path, "Name")
             desc = get_prop(dest, path, "Description")
             if name or desc:
-                state = call(dest, path, "org.a11y.atspi.Accessible", "GetState", None, "(au)")
-                state = state[0] if state else None
-                if state_visible(state):
-                    rect = extents(dest, path, role, ancestors)
-                    if rect:
-                        x, y, w, h = rect
-                        if w > 0 and h > 0:
-                            item = {
-                                "name": name or "",
-                                "description": desc or "",
-                                "role": role or "",
-                                "x": x,
-                                "y": y,
-                                "width": w,
-                                "height": h,
-                            }
-                            if press_mode or type_mode:
-                                item["_dest"] = dest
-                                item["_path"] = path
-                                item["_state"] = state
-                            nodes.append(item)
+                candidate = True
+                if press_mode or type_mode:
+                    # Yalnızca sorguyla eşleşebilecek uygun roldeki düğümlerin durum/geometrisini oku.
+                    allowed_roles = PRESSABLE_ROLES if press_mode else WRITABLE_ROLES
+                    qn = norm_tr(query)
+                    candidate = (
+                        not is_password_role(role)
+                        and norm_tr(role) in allowed_roles
+                        and bool(qn)
+                        and (
+                            rank_match(norm_tr(name), qn) is not None
+                            or rank_match(norm_tr(desc), qn) is not None
+                        )
+                    )
+                if candidate:
+                    state = call(dest, path, "org.a11y.atspi.Accessible", "GetState", None, "(au)")
+                    state = state[0] if state else None
+                    if state_visible(state):
+                        rect = extents(dest, path, role, ancestors)
+                        if rect:
+                            x, y, w, h = rect
+                            if w > 0 and h > 0:
+                                item = {
+                                    "name": name or "",
+                                    "description": desc or "",
+                                    "role": role or "",
+                                    "x": x,
+                                    "y": y,
+                                    "width": w,
+                                    "height": h,
+                                }
+                                if press_mode or type_mode:
+                                    item["_dest"] = dest
+                                    item["_path"] = path
+                                    item["_state"] = state
+                                nodes.append(item)
+                                if press_mode or type_mode:
+                                    qn = norm_tr(query)
+                                    nn = norm_tr(name or ""); dn = norm_tr(desc or ""); wn = norm_tr(want_name); wr = norm_tr(want_role)
+                                    if qn and (nn == qn or dn == qn or (wn and nn == wn)) and ((not wr) or norm_tr(role) == wr):
+                                        early_exact = True
 
         kids = call(dest, path, "org.a11y.atspi.Accessible", "GetChildren", None, "(a(so))")
-        if kids:
+        if kids and not early_exact:
             for d, p in kids[0]:
+                if early_exact:
+                    break
                 if d and p and p != "/org/a11y/atspi/null":
                     walk(d, p, depth + 1, children_ancestors)
 

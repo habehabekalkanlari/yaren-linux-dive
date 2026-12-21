@@ -70,3 +70,29 @@ export function extractGuideQuery(text: string): string | null {
 export function isGuideLookupIntent(text: string): boolean {
   return extractGuideQuery(text) !== null;
 }
+
+/**
+ * press_element niyeti: "Yeni sohbet'e bas", "Yenile düğmesine bas", "Ayarlar'ı aç",
+ * "Close Tab'a tıkla". "X nerede" SADECE Guide kalır; burada null döner.
+ */
+const PRESS_WIDGET_RE =
+  "(?:düğmesine|düğmeye|düğmesini|düğmeyi|butonuna|butona|butonunu|butonu|tuşuna|tuşa|tuşunu|tuşu|linkine|linke|bağlantısına|bağlantıya|sekmesine|sekmeye|öğesine|öğeye)";
+const PRESS_VERB_RE =
+  "(?:bas(?:ar\\s+mısın|abilir\\s+misin)?|tıkla(?:r\\s+mısın|yabilir\\s+misin)?|aç(?:ar\\s+mısın|abilir\\s+misin)?)";
+const PRESS_TAIL_RE = "(?:\\s+(?:abi|be|ya|acaba|peki|canım|lütfen))*[\\s?!.…]*";
+const PRESS_WIDGET_PATTERN = new RegExp(`^(?:bana\\s+|şu\\s+|şuna\\s+)?(.+?)\\s+${PRESS_WIDGET_RE}\\s+${PRESS_VERB_RE}${PRESS_TAIL_RE}$`, "iu");
+const PRESS_APOSTROPHE_PATTERN = new RegExp(`^(.+?)'[\\p{L}]+\\s+${PRESS_VERB_RE}${PRESS_TAIL_RE}$`, "iu");
+
+export function extractPressQuery(text: string): string | null {
+  const t = String(text ?? "").replace(/[’‘]/g, "'").trim();
+  if (!t || t.startsWith("/")) return null;
+  const m = PRESS_WIDGET_PATTERN.exec(t) ?? PRESS_APOSTROPHE_PATTERN.exec(t);
+  if (!m) return null;
+  const q = cleanGuideObject(m[1]);
+  if (!q || q.length > 80) return null;
+  return q;
+}
+
+export function isPressIntent(text: string): boolean {
+  return extractPressQuery(text) !== null;
+}

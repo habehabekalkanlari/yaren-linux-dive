@@ -1,5 +1,6 @@
 import { audit } from "./audit";
 import { guideAgentSpeechText, runGuideFlow, type GuideResult } from "./guide";
+import type { PressServiceLike } from "./press";
 import {
   execInput,
   inputCommandText,
@@ -26,7 +27,8 @@ export type Action =
   | { action: "exec"; command: string }
   | { action: "file_write"; path: string; content: string }
   | { action: "mcp"; server: string; tool: string; args?: unknown }
-  | { action: "guide_element"; query: string };
+  | { action: "guide_element"; query: string }
+  | { action: "press_element"; query: string };
 
 /**
  * Koordinat uzayı — TEK KAYNAK. Model eyleme ne yazdıysa sistem onu uygular, çift çeviri yapmaz:
@@ -56,6 +58,8 @@ export type ActionCtx = {
   instruction?: string; // kullanıcı talimatı (rutin gönderi yetkisi + risk kademesi için)
   routineSendAuthorized?: boolean; // isExplicitRoutineSendAuthorized (7 koşulun hepsi)
   guide?: (query: string) => Promise<{ result: GuideResult; speech: string }>; // Guide akışı (lookup + overlay + ses)
+  speak?: (text: string) => void; // sesli geri bildirim (TTS)
+  press?: PressServiceLike; // press_element: Guide + onay sorusu + bekleyen onay
 };
 
 export function validateAction(raw: any): Action | null {
@@ -86,6 +90,8 @@ export function validateAction(raw: any): Action | null {
       return typeof raw.server === "string" && typeof raw.tool === "string" ? { action: "mcp", server: raw.server, tool: raw.tool, args: raw.args } : null;
     case "guide_element":
       return typeof raw.query === "string" && raw.query.trim() ? { action: "guide_element", query: raw.query.trim().slice(0, 200) } : null;
+    case "press_element":
+      return typeof raw.query === "string" && raw.query.trim() ? { action: "press_element", query: raw.query.trim().slice(0, 200) } : null;
   }
   return null;
 }
@@ -118,6 +124,28 @@ export async function runAction(a: Action, ctx: ActionCtx): Promise<ActionResult
         ? await ctx.guide(a.query)
         : await runGuideFlow(a.query, { speechText: guideAgentSpeechText });
       return { status: "executed", message: r.speech, output: JSON.stringify(r.result) };
+    } catch (e: any) {
+      return { status: "error", message: String(e?.message ?? e) };
+    }
+  }
+  if (a.action === "press_element") {
+    if (!ctx.press) return { status: "error", message: "Basma servisi hazır değil" };
+    try {
+      const r = await ctx.press.request(a.query, ctx.session ?? null);
+      if (r.status === "not_found") {
+        ctx.step?.(r.message, "deny");
+        ctx.speak?.(r.message);
+        return { status: "error", message: r.message };
+      }
+      if (r.status === "not_pressable") {
+        ctx.step?.(r.message, "deny");
+        ctx.speak?.(r.message);
+        return { status: "denied", message: r.message };
+      }
+      // Onay sorusu sohbete + sesli gider; basma kullanıcı yanıtına kadar beklemede.
+      ctx.step?.(r.message, "confirm");
+      ctx.speak?.(r.message);
+      return { status: "proposed", message: r.message, output: r.output };
     } catch (e: any) {
       return { status: "error", message: String(e?.message ?? e) };
     }
@@ -258,6 +286,8 @@ export function describe(a: Action): { kind: ActionKind; summary: string; detail
       return { kind: "file_write", summary: `Dosya yaz: ${a.path}`, detail: `${a.path}\n---\n${a.content.slice(0, 1500)}${a.content.length > 1500 ? "\n…" : ""}` };
     case "guide_element":
       return { kind: "info" as ActionKind, summary: `Ekranda göster: ${a.query}`, detail: a.query };
+    case "press_element":
+      return { kind: "info" as ActionKind, summary: `Ekrandaki öğeye bas: ${a.query}`, detail: a.query };
     case "mcp":
       return { kind: "mcp", summary: `MCP aracı: ${a.server}/${a.tool}`, detail: JSON.stringify(a.args ?? {}, null, 2).slice(0, 2000) };
   }

@@ -227,7 +227,7 @@ describe("3) Butonu kendi bulur — 'Kapat'a bas' → ekranı al, bul, 1+2 ile t
     try {
       const { session } = await (await post(d.base, "/sessions", { title: "kapat" })).json();
       const before = ydo.realInput().length;
-      const events = await readSse(await post(d.base, "/chat/stream", { session: session.id, text: "Kapat'a bas" }));
+      const events = await readSse(await post(d.base, "/chat/stream", { session: session.id, text: "Kapat düğmesini bul ve tıkla" }));
       const userMsg = fake.bodies.at(-1)!.messages.at(-1);
       expect(userMsg.images?.length).toBe(1); // ekran görüntüsü modele eklendi
       const steps = stepsOf(events);
@@ -254,7 +254,7 @@ describe("3) Butonu kendi bulur — 'Kapat'a bas' → ekranı al, bul, 1+2 ile t
     try {
       const { session } = await (await post(d.base, "/sessions", { title: "kapat-img" })).json();
       const before = ydo.realInput().length;
-      const events = await readSse(await post(d.base, "/chat/stream", { session: session.id, text: "Kapat'a bas" }));
+      const events = await readSse(await post(d.base, "/chat/stream", { session: session.id, text: "Kapat düğmesini bul ve tıkla" }));
       const steps = stepsOf(events);
       expect(steps.some((t) => t === "Hedef bulundu: Kapat (görüntü 640, 360 → mantıksal 1152, 648)")).toBe(true);
       const act = events.find((e) => e.ev === "action")!.data.result;
@@ -275,7 +275,7 @@ describe("3) Butonu kendi bulur — 'Kapat'a bas' → ekranı al, bul, 1+2 ile t
       await post(d.base, "/live", { on: true, confirm: "CANLI" });
       const { session } = await (await post(d.base, "/sessions", { title: "kapat-fail" })).json();
       const before = ydo.realInput().length;
-      const events = await readSse(await post(d.base, "/chat/stream", { session: session.id, text: "Kapat'a bas" }));
+      const events = await readSse(await post(d.base, "/chat/stream", { session: session.id, text: "Kapat düğmesini bul ve tıkla" }));
       const steps = stepsOf(events);
       expect(steps.some((t) => t.startsWith("Ekran alınamadı"))).toBe(true);
       expect(steps.some((t) => t.includes("Bulamadım"))).toBe(true);
@@ -298,7 +298,7 @@ describe("3) Butonu kendi bulur — 'Kapat'a bas' → ekranı al, bul, 1+2 ile t
     try {
       const { session } = await (await post(d.base, "/sessions", { title: "kapat-yok" })).json();
       const before = ydo.realInput().length;
-      const events = await readSse(await post(d.base, "/chat/stream", { session: session.id, text: "Kapat'a bas" }));
+      const events = await readSse(await post(d.base, "/chat/stream", { session: session.id, text: "Kapat düğmesini bul ve tıkla" }));
       expect(stepsOf(events).some((t) => t.startsWith("Ekran görüldü (otomatik"))).toBe(true);
       expect(textOf(events)).toContain("bulamadım");
       expect(events.some((e) => e.ev === "action")).toBe(false);

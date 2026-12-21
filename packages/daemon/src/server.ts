@@ -44,7 +44,8 @@ import { SPEC_TIMING, predictSpeculativeIntent, preparePlan, speculativePrewarmE
 import { classifyConfirmationReply } from "./safety";
 import { cancelTts, getEchoState, setTtsEmitter, speakTts, tts, ttsStatus } from "./tts";
 import { DEFAULT_ECHO_GRACE_MS, shouldDropTranscript } from "./echo-guard";
-import { guideAgentSpeechText, runGuideFlow } from "./guide";
+import { guideAgentSpeechText, lookupGuide, pressAtspiNode, runGuideFlow } from "./guide";
+import { PressService, type PressReplyOutcome } from "./press";
 
 const VERSION = "0.1.0";
 const db = openDb();
@@ -126,6 +127,35 @@ function chatSpeakEvent(ev: string, data: unknown) {
 const sec = new Security(db, broadcast);
 const sessions = new Sessions(db, broadcast);
 const proposals = new Proposals(db, broadcast);
+
+/** press_element: Guide ile bul/işaretle → onay sorusu → AT-SPI DoAction → doğrula. */
+const pressService = new PressService({
+  lookup: (query) => lookupGuide(query),
+  mark: (query, result) => broadcast("guide", { query, ...result }),
+  press: (query, target) => pressAtspiNode(query, { target }),
+  onExpire: (info) => {
+    const msg = "Onay süresi doldu, basmadım abi.";
+    if (info.session && sessions.get(info.session)) {
+      const id = sessions.addMessage(info.session, "step", msg, { kind: "deny" });
+      broadcast("step", { session: info.session, id, text: msg, kind: "deny", at: Date.now() });
+      sessions.touch(info.session, true);
+      sessions.changed();
+    }
+    sayOut(msg);
+  },
+});
+
+function presentPressReply(r: PressReplyOutcome) {
+  const kind = r.outcome === "approved" ? "action" : "deny";
+  if (r.session && sessions.get(r.session)) {
+    const id = sessions.addMessage(r.session, "step", r.message, { kind });
+    broadcast("step", { session: r.session, id, text: r.message, kind, at: Date.now() });
+    sessions.touch(r.session, true);
+    sessions.changed();
+  }
+  sayOut(r.message);
+}
+
 const deps = {
   sessions,
   sec,
@@ -133,6 +163,8 @@ const deps = {
   db,
   proposals,
   guide: (query: string) => runGuideFlow(query, { broadcast, speak: sayGuide, speechText: guideAgentSpeechText }),
+  press: pressService,
+  speak: sayOut,
 };
 const multiruns = new MultiRuns(deps);
 /** FAZ A: yerel ajan görev çekirdeği (dry-run plan → onay → adımlar). */
@@ -152,6 +184,12 @@ const briefing = new BriefingService(
  * Kapalıysa sessiz hata yok: log bas ve normal akış aynen devam etsin.
  */
 async function handleVoiceSkill(text: string) {
+  // Sesli "bas/evet/onayla" ya da "yok/vazgeç/Esc": bekleyen press_element onayını çöz.
+  const pressReply = await pressService.reply(null, text);
+  if (pressReply) {
+    presentPressReply(pressReply);
+    return;
+  }
   const m = await matchAndRunSkill(text);
   if (!m.matched) {
     sayOut(text);
@@ -893,6 +931,13 @@ on("POST", "/onboarding", async (req) => {
 on("POST", "/confirm/reply", async (req) => {
   const b = await body(req);
   return json({ intent: classifyConfirmationReply(String(b.text ?? "")) });
+});
+/* ---- press_element: bekleyen basma onayı ---- */
+on("GET", "/press/pending", () => json({ pending: pressService.pendingCount() }));
+on("POST", "/press/cancel", async (req) => {
+  const b = await body(req);
+  const session = typeof b.session === "string" && b.session ? b.session : null;
+  return json({ cancelled: pressService.cancel(session) });
 });
 on("GET", "/speculation/status", () => json({ timing: SPEC_TIMING, prewarm: speculativePrewarmEnabled(), note: "Speculation yalnızca hazırlık yapar; tıklamaz, yazmaz, açmaz" }));
 on("POST", "/speculation/predict", async (req) => {

@@ -88,6 +88,23 @@ export function isActionableGuideRole(role: string): boolean {
   return ACTIONABLE_ROLES.has(normalizeGuideText(String(role ?? "")));
 }
 
+/** Basılabilecek roller (AT-SPI Action ile): button, menu item, link, check box, tab, list item. */
+const PRESSABLE_ROLES = new Set([
+  "push button",
+  "button",
+  "toggle button",
+  "menu item",
+  "link",
+  "check box",
+  "tab",
+  "page tab",
+  "list item",
+]);
+
+export function isPressableGuideRole(role: string): boolean {
+  return PRESSABLE_ROLES.has(normalizeGuideText(String(role ?? "")));
+}
+
 function validNode(node: GuideNode): boolean {
   if (!node || typeof node !== "object") return false;
   if (isPasswordRole(String(node.role ?? ""))) return false;
@@ -370,6 +387,90 @@ async function loadAtspiNodes(
     return { nodes: parseNodes(parsed) };
   } catch (e) {
     return { nodes: [], error: String((e as Error)?.message ?? e) };
+  }
+}
+
+export type PressAtspiResult = {
+  ok: boolean;
+  found?: boolean;
+  pressed: boolean;
+  reason?: "not_found" | "no_action" | "do_action_failed" | "helper_error" | string;
+  action?: string;
+  name?: string;
+  role?: string;
+  changed?: boolean;
+  change?: string;
+  detail?: string;
+};
+
+export interface PressAtspiOptions {
+  env?: Record<string, string | undefined>;
+  helperPath?: string;
+  python?: string;
+  timeoutMs?: number;
+  /** Guide ile bulunan hedef: aynı öğeye basıldığından emin olmak için ada/role göre tercih. */
+  target?: { name?: string; role?: string };
+}
+
+/**
+ * AT-SPI Action.DoAction çağrısı: yalnız press/click/activate adlı aksiyonu çağırır,
+ * ardından öğeyi/pencere listesini tekrar okuyup durum değişti mi diye bakar.
+ */
+export async function pressAtspiNode(query: string, opts: PressAtspiOptions = {}): Promise<PressAtspiResult> {
+  const env = opts.env ?? process.env;
+  const helper = opts.helperPath ?? join(HELPERS_DIR, "atspi_guide.py");
+  if (!existsSync(helper)) return { ok: false, pressed: false, reason: "helper_error", detail: `AT-SPI yardımcısı yok: ${helper}` };
+  const python = opts.python ?? env.YAREN_PYTHON ?? "python3";
+  const timeoutMs = opts.timeoutMs ?? 12000;
+  const args = [python, helper, "--press"];
+  if (opts.target?.name) args.push("--name", String(opts.target.name));
+  if (opts.target?.role) args.push("--role", String(opts.target.role));
+  args.push("--", query);
+  try {
+    const proc = Bun.spawn(args, {
+      stdout: "pipe",
+      stderr: "pipe",
+      stdin: "ignore",
+      env: { ...process.env, ...env },
+    });
+    const timer = setTimeout(() => {
+      try {
+        proc.kill();
+      } catch {}
+    }, timeoutMs);
+    const [stdout, stderr, code] = await Promise.all([
+      new Response(proc.stdout as ReadableStream).text(),
+      new Response(proc.stderr as ReadableStream).text(),
+      proc.exited,
+    ]);
+    clearTimeout(timer);
+    if (code !== 0) {
+      return { ok: false, pressed: false, reason: "helper_error", detail: stderr.trim().slice(0, 200) || `AT-SPI yardımcısı çıkış kodu ${code}` };
+    }
+    const line = stdout.trim().split("\n").filter(Boolean).pop() ?? "";
+    let parsed: any;
+    try {
+      parsed = JSON.parse(line);
+    } catch {
+      return { ok: false, pressed: false, reason: "helper_error", detail: "AT-SPI çıktısı okunamadı" };
+    }
+    if (!parsed || parsed.ok !== true) {
+      return { ok: false, pressed: false, reason: "helper_error", detail: String(parsed?.error ?? "AT-SPI hatası") };
+    }
+    return {
+      ok: true,
+      found: parsed.found === true,
+      pressed: parsed.pressed === true,
+      reason: typeof parsed.reason === "string" ? parsed.reason : undefined,
+      action: typeof parsed.action === "string" ? parsed.action : undefined,
+      name: typeof parsed.name === "string" ? parsed.name : undefined,
+      role: typeof parsed.role === "string" ? parsed.role : undefined,
+      changed: parsed.changed === true,
+      change: typeof parsed.change === "string" ? parsed.change : undefined,
+      detail: typeof parsed.detail === "string" ? parsed.detail : undefined,
+    };
+  } catch (e) {
+    return { ok: false, pressed: false, reason: "helper_error", detail: String((e as Error)?.message ?? e) };
   }
 }
 

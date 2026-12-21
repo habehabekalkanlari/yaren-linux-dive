@@ -17,12 +17,22 @@ MAX_NODES = 1200
 MAX_DEPTH = 25
 CALL_TIMEOUT_MS = 500
 DEADLINE_SECONDS = 5.0
+PRESS_DEADLINE_SECONDS = 8.0
+ACTION_IFACE = "org.a11y.atspi.Action"
+# Yalnızca basılabilir roller (şifre alanları hiçbir zaman basılmaz).
+PRESSABLE_ROLES = (
+    "push button", "button", "toggle button", "menu item", "link",
+    "check box", "tab", "page tab", "list item",
+)
+# Aksiyon adı kontrolü: 'action 0' körlemesine çağrılmaz.
+PRESS_ACTION_NAMES = ("press", "click", "activate")
 
 
 def norm_tr(s: str) -> str:
     s = (s or "").lower().replace("ı", "i").replace("ş", "s").replace("ğ", "g")
     s = s.replace("ü", "u").replace("ö", "o").replace("ç", "c").replace("â", "a")
-    return s
+    s = s.replace("î", "i").replace("û", "u")
+    return " ".join(s.split()).strip()
 
 
 def is_password_role(role: str) -> bool:
@@ -30,8 +40,35 @@ def is_password_role(role: str) -> bool:
     return any(h in r for h in PASSWORD_ROLE_HINTS)
 
 
+def parse_cli(argv):
+    mode = "scan"
+    query = ""
+    want_name = ""
+    want_role = ""
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a == "--press":
+            mode = "press"
+        elif a == "--name" and i + 1 < len(argv):
+            i += 1
+            want_name = argv[i]
+        elif a == "--role" and i + 1 < len(argv):
+            i += 1
+            want_role = argv[i]
+        elif a == "--":
+            if i + 1 < len(argv):
+                i += 1
+                query = argv[i]
+        elif not query and not a.startswith("--"):
+            query = a
+        i += 1
+    return mode, query, want_name, want_role
+
+
 def main() -> int:
-    query = sys.argv[1] if len(sys.argv) > 1 else ""
+    mode, query, want_name, want_role = parse_cli(sys.argv[1:])
+    press_mode = mode == "press"
     try:
         import gi
         gi.require_version("Gio", "2.0")
@@ -40,7 +77,7 @@ def main() -> int:
         print(json.dumps({"ok": False, "error": f"python3-gi/Gio yok ({e})"}, ensure_ascii=False))
         return 0
 
-    deadline = time.monotonic() + DEADLINE_SECONDS
+    deadline = time.monotonic() + (PRESS_DEADLINE_SECONDS if press_mode else DEADLINE_SECONDS)
     try:
         session = Gio.bus_get_sync(Gio.BusType.SESSION, None)
         addr_r = session.call_sync(
@@ -265,6 +302,10 @@ def main() -> int:
                             "width": w,
                             "height": h,
                         }
+                        if press_mode:
+                            item["_dest"] = dest
+                            item["_path"] = path
+                            item["_state"] = state
                         nodes.append(item)
 
         kids = call(dest, path, "org.a11y.atspi.Accessible", "GetChildren", None, "(a(so))")
@@ -273,12 +314,189 @@ def main() -> int:
                 if d and p and p != "/org/a11y/atspi/null":
                     walk(d, p, depth + 1, children_ancestors)
 
+    def state_words(state):
+        if not state:
+            return []
+        ints = state if isinstance(state, (list, tuple)) else []
+        return [int(x) for x in ints]
+
+    def has_bit(words_, bit):
+        idx = bit // 32
+        return idx < len(words_) and bool(words_[idx] & (1 << (bit % 32)))
+
+    def root_names():
+        r = call(
+            "org.a11y.atspi.Registry",
+            "/org/a11y/atspi/accessible/root",
+            "org.a11y.atspi.Accessible",
+            "GetChildren",
+            None,
+            "(a(so))",
+        )
+        if not r:
+            return []
+        out = []
+        for d, p in r[0]:
+            if d and p:
+                out.append(get_prop(d, p, "Name") or "")
+        return sorted(out)
+
+    def rank_match(text, q):
+        if not text or not q:
+            return None
+        if text == q:
+            return 0
+        if text.startswith(q):
+            return 1
+        if q in text:
+            if len(text) > len(q) * 4:
+                return None
+            return 2
+        return None
+
+    def press_selected():
+        nonlocal deadline
+        q = norm_tr(query)
+        want_n = norm_tr(want_name)
+        want_r = norm_tr(want_role)
+        best = None
+        for n in nodes:
+            role = n.get("role", "")
+            if is_password_role(role) or norm_tr(role) not in PRESSABLE_ROLES:
+                continue
+            name_n = norm_tr(n.get("name", ""))
+            desc_n = norm_tr(n.get("description", ""))
+            if not name_n and not desc_n:
+                continue
+            name_rank = rank_match(name_n, q)
+            desc_rank = rank_match(desc_n, q)
+            ranks = [v for v in (name_rank, (desc_rank + 3) if desc_rank is not None else None) if v is not None]
+            if not ranks:
+                continue
+            rank = min(ranks)
+            exact_bonus = 0
+            if want_n:
+                if name_n == want_n and (not want_r or norm_tr(role) == want_r):
+                    exact_bonus = -10
+                elif name_n != want_n:
+                    exact_bonus = 2
+            area = abs(int(n.get("width", 0)) * int(n.get("height", 0)))
+            key = (exact_bonus, rank, len(name_n), area)
+            if best is None or key < best[0]:
+                best = (key, n)
+        if best is None:
+            return {"ok": True, "found": False, "pressed": False, "reason": "not_found"}
+        node = best[1]
+        dest = node.get("_dest")
+        path = node.get("_path")
+        name = node.get("name", "")
+        role = node.get("role", "")
+        base = {"ok": True, "found": True, "name": name, "role": role}
+        if not dest or not path:
+            return {**base, "pressed": False, "reason": "not_found"}
+
+        # Aksiyon adını kontrol et: press / click / activate. 'action 0' körlemesine çağrılmaz.
+        # AT-SPI D-Bus: NActions bir property'dir; GetName/GetActions tek çıktı argümanını
+        # Gio'da '(s)' / '(a(sss))' tuple'ı olarak döner.
+        n_actions = 0
+        n_r = call(
+            dest,
+            path,
+            "org.freedesktop.DBus.Properties",
+            "Get",
+            GLib.Variant("(ss)", (ACTION_IFACE, "NActions")),
+            "(v)",
+        )
+        if n_r and n_r[0] is not None:
+            try:
+                n_actions = int(n_r[0])
+            except Exception:
+                n_actions = 0
+        actions_list = None
+        if n_actions <= 0:
+            acts = call(dest, path, ACTION_IFACE, "GetActions", None, "(a(sss))")
+            if acts and isinstance(acts[0], (list, tuple)):
+                actions_list = acts[0]
+                n_actions = len(actions_list)
+        chosen_idx = None
+        chosen_name = ""
+        for idx in range(min(max(n_actions, 0), 32)):
+            aname = ""
+            nr = call(dest, path, ACTION_IFACE, "GetName", GLib.Variant("(i)", (idx,)), "(s)")
+            if nr and isinstance(nr[0], str):
+                aname = nr[0]
+            elif actions_list is not None and idx < len(actions_list):
+                row = actions_list[idx]
+                if isinstance(row, (list, tuple)) and row and isinstance(row[0], str):
+                    aname = row[0]
+            if norm_tr(aname) in PRESS_ACTION_NAMES:
+                chosen_idx = idx
+                chosen_name = aname
+                break
+        if chosen_idx is None:
+            return {**base, "pressed": False, "reason": "no_action"}
+
+        # Basmadan önce durum + pencere listesi (doğrulama için).
+        before_words = state_words(node.get("_state"))
+        before_roots = root_names()
+        deadline = max(deadline, time.monotonic() + 3.0)
+        ret = call(dest, path, ACTION_IFACE, "DoAction", GLib.Variant("(i)", (chosen_idx,)), "(b)")
+        ok_action = bool(ret and ret[0])
+        if not ok_action:
+            return {**base, "pressed": False, "reason": "do_action_failed", "action": chosen_name}
+
+        time.sleep(0.25)
+        after_r = call(dest, path, "org.a11y.atspi.Accessible", "GetState", None, "(au)")
+        after_state = after_r[0] if after_r else None
+        after_words = state_words(after_state)
+        after_roots = root_names()
+
+        change = None
+        detail = ""
+        if after_state is None:
+            change = "target_gone"
+        else:
+            before_checked = has_bit(before_words, 4)
+            after_checked = has_bit(after_words, 4)
+            if before_checked != after_checked:
+                change = "checked" if after_checked else "unchecked"
+            else:
+                for bit, label in ((10, "expanded"), (20, "pressed"), (23, "selected")):
+                    if has_bit(before_words, bit) != has_bit(after_words, bit):
+                        change = "state_changed"
+                        detail = label
+                        break
+        if change is None and before_roots != after_roots:
+            added = [x for x in after_roots if x not in before_roots]
+            removed = [x for x in before_roots if x not in after_roots]
+            if added and not removed:
+                change = "window_opened"
+                detail = ", ".join(added[:2])
+            elif removed and not added:
+                change = "window_closed"
+                detail = ", ".join(removed[:2])
+            else:
+                change = "windows_changed"
+
+        return {
+            **base,
+            "pressed": True,
+            "action": chosen_name,
+            "changed": change is not None,
+            "change": change,
+            "detail": detail,
+        }
+
     root_list = list(roots[0])
     # Yaren (Electron) pencereleri önce taranır: ağacın sonunda kalıp süre dolmasın.
     root_list.sort(key=lambda rp: 0 if (rp[0] and rp[1] and get_prop(rp[0], rp[1], "Name") == "electron") else 1)
     for dest, path in root_list:
         if dest and path:
             walk(dest, path, 0, ())
+
+    if press_mode:
+        print(json.dumps(press_selected(), ensure_ascii=False))
+        return 0
 
     print(json.dumps({"ok": True, "query": query, "nodes": nodes}, ensure_ascii=False))
     return 0

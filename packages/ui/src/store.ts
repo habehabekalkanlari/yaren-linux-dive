@@ -76,5 +76,6 @@ export function useStore<T>(sel: (s: State) => T): T {
   return useSyncExternalStore(
     (cb) => (listeners.add(cb), () => listeners.delete(cb)),
     () => sel(state),
+    () => sel(state),
   );
 }

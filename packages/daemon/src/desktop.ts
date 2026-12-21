@@ -2,6 +2,7 @@ import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HELPERS_DIR, YDOTOOL_BIN } from "./config";
+import { decideFrame, type RawFrame, type Rect } from "./screen-diff";
 
 /** Wayland gerçeği: X11 API yok. Ekran = portal → spectacle → grim. Girdi = ydotool. Pencere = KWin betiği. */
 
@@ -100,12 +101,31 @@ export type Capture = {
   base64: string;
   width: number; // fiziksel piksel (tam ekran)
   height: number;
-  out_width: number; // gönderilen görüntü boyutu
+  out_width: number; // tam ekran gösterim boyutu (küçültülmüş)
   out_height: number;
   scale: number; // ekran ölçeği (KDE 1.25 vb.)
   tried: string[];
+  /** Gönderilen görüntünün tam ekran gösterimindeki bölgesi (tam karede 0,0,out_width,out_height). */
+  region?: Rect;
+  /** Gerçekten gönderilen (kırpılmış olabilir) görüntünün piksel boyutu. */
+  image_width?: number;
+  image_height?: number;
+  change?: "first" | "small" | "large";
 };
 export type CaptureFail = { ok: false; error: string; tried: string[] };
+/** Değişim yok: modele hiç görüntü gönderilmez. */
+export type CaptureUnchanged = {
+  ok: true;
+  unchanged: true;
+  backend: Capture["backend"];
+  width: number;
+  height: number;
+  out_width: number;
+  out_height: number;
+  scale: number;
+  tried: string[];
+};
+export type ModelCapture = Capture | CaptureUnchanged | CaptureFail;
 
 function pngSize(buf: Uint8Array): [number, number] {
   const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
@@ -197,6 +217,143 @@ export async function captureScreen(opts: { maxEdge?: number; order?: string[] }
     }
   }
   return { ok: false, error: "Ekran görüntüsü alınamadı", tried };
+}
+
+/* ------------------------------ Sky Dive: değişen bölge ------------------------------ */
+
+let previousFrame: RawFrame | null = null;
+let previousFakeBase64: string | null = null;
+
+/** Testler / yeni oturum için önceki kare geçmişini sıfırla. */
+export function resetScreenDelta() {
+  previousFrame = null;
+  previousFakeBase64 = null;
+}
+
+function tempBase(prefix: string): string {
+  return join(tmpdir(), `${prefix}-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+}
+
+async function decodeCaptureToRaw(cap: Capture): Promise<RawFrame | null> {
+  if (!which("ffmpeg")) return null;
+  const ext = cap.mime === "image/png" ? "png" : "jpg";
+  const base = tempBase("yaren-decode");
+  const src = `${base}.${ext}`;
+  const rawPath = `${base}.rgb`;
+  try {
+    writeFileSync(src, Buffer.from(cap.base64, "base64"));
+    const r = await run(["ffmpeg", "-v", "error", "-y", "-i", src, "-f", "rawvideo", "-pix_fmt", "rgb24", rawPath], { timeoutMs: 8000 });
+    if (r.code !== 0 || !existsSync(rawPath)) return null;
+    const data = new Uint8Array(readFileSync(rawPath));
+    // Küçültülmüş kare cap.out_width x cap.out_height olmalı; uyuşmazsa güvenli tarafta kal (tam ekran).
+    if (data.length !== cap.out_width * cap.out_height * 3) return null;
+    return { width: cap.out_width, height: cap.out_height, channels: 3, data };
+  } catch {
+    return null;
+  } finally {
+    for (const p of [src, rawPath]) if (existsSync(p)) try { unlinkSync(p); } catch {}
+  }
+}
+
+async function cropCapture(cap: Capture, rect: Rect): Promise<Capture | null> {
+  if (!which("ffmpeg")) return null;
+  if (!(rect.w > 0 && rect.h > 0 && rect.x >= 0 && rect.y >= 0)) return null;
+  const ext = cap.mime === "image/png" ? "png" : "jpg";
+  const base = tempBase("yaren-crop");
+  const src = `${base}-in.${ext}`;
+  const dst = `${base}-out.${ext}`;
+  try {
+    writeFileSync(src, Buffer.from(cap.base64, "base64"));
+    const args = ["ffmpeg", "-v", "error", "-y", "-i", src, "-vf", `crop=${rect.w}:${rect.h}:${rect.x}:${rect.y}`];
+    if (ext === "jpg") args.push("-q:v", "5");
+    args.push(dst);
+    const r = await run(args, { timeoutMs: 8000 });
+    if (r.code !== 0 || !existsSync(dst)) return null;
+    return {
+      ...cap,
+      base64: Buffer.from(readFileSync(dst)).toString("base64"),
+      region: rect,
+      image_width: rect.w,
+      image_height: rect.h,
+      change: "small",
+    };
+  } catch {
+    return null;
+  } finally {
+    for (const p of [src, dst]) if (existsSync(p)) try { unlinkSync(p); } catch {}
+  }
+}
+
+function fullCapture(cap: Capture, change: Capture["change"]): Capture {
+  return {
+    ...cap,
+    region: { x: 0, y: 0, w: cap.out_width, h: cap.out_height },
+    image_width: cap.out_width,
+    image_height: cap.out_height,
+    change,
+  };
+}
+
+/**
+ * Agent (Sky Dive) için ekran görüntüsü:
+ * - ilk kare → tam ekran
+ * - değişim yok → { unchanged: true }, modele görüntü gitmez
+ * - küçük değişim → yalnız değişen bbox kırpılıp gönderilir (region + tam ekran boyutu korunur)
+ * - değişim ekranın %60'ından büyükse → tam ekran
+ */
+export async function captureScreenForModel(opts: { maxEdge?: number; order?: string[] } = {}): Promise<ModelCapture> {
+  const c = await captureScreen(opts);
+  if (!c.ok) return c;
+
+  if (process.env.YAREN_CAPTURE_MODE === "fake") {
+    const sig = c.base64;
+    const same = previousFakeBase64 !== null && previousFakeBase64 === sig;
+    const first = previousFakeBase64 === null;
+    previousFakeBase64 = sig;
+    if (same) {
+      return {
+        ok: true,
+        unchanged: true,
+        backend: c.backend,
+        width: c.width,
+        height: c.height,
+        out_width: c.out_width,
+        out_height: c.out_height,
+        scale: c.scale,
+        tried: c.tried,
+      };
+    }
+    return fullCapture(c, first ? "first" : "large");
+  }
+
+  const next = await decodeCaptureToRaw(c);
+  if (!next) {
+    const first = previousFrame === null;
+    previousFrame = null;
+    return fullCapture(c, first ? "first" : "large");
+  }
+
+  const decision = decideFrame(previousFrame, next);
+  previousFrame = next;
+
+  if (decision.kind === "none") {
+    return {
+      ok: true,
+      unchanged: true,
+      backend: c.backend,
+      width: c.width,
+      height: c.height,
+      out_width: c.out_width,
+      out_height: c.out_height,
+      scale: c.scale,
+      tried: c.tried,
+    };
+  }
+  if (decision.kind === "region") {
+    const cropped = await cropCapture(c, decision.rect);
+    if (cropped) return cropped;
+  }
+  return fullCapture(c, decision.kind === "full" ? decision.reason : "large");
 }
 
 /* ------------------------------ Girdi (ydotool) ------------------------------ */

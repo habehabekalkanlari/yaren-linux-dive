@@ -4,7 +4,8 @@ import { CONTEXT_WARN_TOKENS } from "./config";
 import { runAction, validateAction, type Action, type ActionResult } from "./actions";
 import { audit } from "./audit";
 import { parseComposer, SLASH_COMMANDS } from "./composer";
-import { captureScreen, readScreenGeometry, type Capture, type ScreenGeometry } from "./desktop";
+import { captureScreenForModel, readScreenGeometry, type Capture, type ScreenGeometry } from "./desktop";
+import { cropPointToFull } from "./screen-diff";
 import { formatContextForPrompt, sniffContext, type ContextPayload } from "./context-sniffer";
 import { hasExplicitCoords, needsScreenFor, extractGuideQuery, extractPressQuery, extractTypeIntent, extractTaskIntent, type TypeIntent } from "./intent";
 import { parseReasoningMode, REASONING_DIRECTIVE, ThinkSplitter, type ReasoningMode } from "./reasoning";
@@ -32,6 +33,7 @@ function systemPrompt(o: {
   live: boolean;
   window: string;
   cap: Capture | null;
+  unchanged?: boolean;
   cwd: string | null;
   skills: string[];
   geometry: ScreenGeometry;
@@ -53,8 +55,19 @@ function systemPrompt(o: {
     `Ekran: ${o.geometry.width}x${o.geometry.height} mantıksal piksel (${o.geometry.source}). Çözünürlük varsayma; ekranın merkezine gitmek için x/y verme: {"action":"mouse_move","center":true}`,
     `KOORDİNAT KURALI (tek doğru): x,y MANTIKSAL ekran pikselidir (x 0..${o.geometry.width}, y 0..${o.geometry.height}). Daemon bunu yalnızca bir kez fiziksele çevirir (× ekran ölçeği). Görüntü pikseli (0..${o.cap ? `${o.cap.out_width}` : "1280"}) kullanacaksan eyleme mutlaka "coord":"image" ekle; yoksa koordinat mantıksal sayılır.`,
     o.cap
-      ? `Ekran görüntüsü ekte: ${o.cap.out_width}x${o.cap.out_height} gösterim (yanlızca bakmak için; ekran ${o.geometry.width}x${o.geometry.height}). Öğenin merkezini MANTIKSAL ekran pikseline çevirip ver.`
-      : 'Ekran görüntüsü yok. Görmediğin ekrandaki bir öğeye koordinat verme, tıklama. Görüntü gerekiyorsa {"action":"screen"} bloğu yaz; bulamazsan "bulamadım" de.',
+      ? (() => {
+          const r = o.cap.region ?? { x: 0, y: 0, w: o.cap.out_width, h: o.cap.out_height };
+          const iw = o.cap.image_width ?? r.w;
+          const ih = o.cap.image_height ?? r.h;
+          const cropped = r.w !== o.cap.out_width || r.h !== o.cap.out_height || r.x !== 0 || r.y !== 0;
+          const base = `Ekran görüntüsü ekte: ${iw}x${ih} gönderilen görüntü; bölge x=${r.x}, y=${r.y}, w=${r.w}, h=${r.h}; tam ekran görüntüsü ${o.cap.out_width}x${o.cap.out_height}; ekran ${o.geometry.width}x${o.geometry.height} mantıksal piksel. Öğenin merkezini MANTIKSAL ekran pikseline çevirip ver.`;
+          return cropped
+            ? `${base} Görüntü kırpılmıştır: "coord":"image" verirsen x,y kırpılmış görüntü pikselidir (0..${iw}, 0..${ih}); daemon bölge ofsetini (x=${r.x}, y=${r.y}) ekleyip tam ekrana çevirir.`
+            : base;
+        })()
+      : o.unchanged
+        ? 'Ekran görüntüsü yok: önceki kareyle değişim yok (ekran aynı). Görmediğin ekrandaki bir öğeye koordinat verme, tıklama.'
+        : 'Ekran görüntüsü yok. Görmediğin ekrandaki bir öğeye koordinat verme, tıklama. Görüntü gerekiyorsa {"action":"screen"} bloğu yaz; bulamazsan "bulamadım" de.',
     "Kullanıcı \"Kapat'a bas\", \"Yenile düğmesine bas\" gibi bir şey söylerse press_element kullan; ekran görüntüsünden koordinat hesaplama, click/mouse_move yazma. Bulunamazsa \"Bulamadım abi\" de.",
     `Çalışma dizini (worktree): ${o.cwd ?? "yok — dosya yazamazsın"}`,
     `Mod: ${o.live ? "CANLI (eylemler izinle gerçekten uygulanır)" : "DRY-RUN (fare/klavye eylemleri sadece plan olarak gösterilir)"}`,
@@ -123,7 +136,7 @@ export function extractActions(text: string): { actions: Action[]; screens: numb
  *    (640 × 2304/1280 = 1152) ve sonra runAction ×1.25 → 1440. Tek zincir, 1.8 ikinci kez uygulanmaz.
  * Çıktıdan `coord` alanı atılır: aşağı akış artık her zaman mantıksal koordinatla çalışır.
  */
-function mapToScreen(a: Action, cap: Capture | null): Action {
+export function mapToScreen(a: Action, cap: Capture | null): Action {
   if (!("x" in a) || a.x === undefined || a.y === undefined) return a;
   const { coord, ...rest } = a;
   if (coord !== "image") return rest; // mantıksal: dokunma (fiziksel = ×1.25, runAction'da)
@@ -133,7 +146,9 @@ function mapToScreen(a: Action, cap: Capture | null): Action {
   const logicalH = cap.height / s; // 1620 / 1.25 = 1296
   const fx = cap.out_width > 0 ? logicalW / cap.out_width : 1; // 2304 / 1280 = 1.8
   const fy = cap.out_height > 0 ? logicalH / cap.out_height : 1;
-  return { ...rest, x: Math.round(a.x * fx), y: Math.round(a.y * fy) } as Action;
+  // Kırpılmış görüntüde x,y kırpılmış pikseldir: önce tam ekran görüntü pikseline ofset ekle, sonra tek ölçek.
+  const full = cropPointToFull({ x: a.x, y: a.y }, cap.region);
+  return { ...rest, x: Math.round(full.x * fx), y: Math.round(full.y * fy) } as Action;
 }
 
 /** Ekran görüntüsü eklendikten sonraki ikinci tur isteği — koordinat kuralı burada da tekrarlanır. */
@@ -284,6 +299,7 @@ async function converse(o: {
   // Rutin gönderi yetkisi: 7 koşulun hepsi sağlanırsa gönder tıklaması consequential sayılmaz (SafetyPolicy).
   const routineSendAuthorized = isExplicitRoutineSendAuthorized({ instruction: parsed.text, targetApp: sniff.appClass, windowTitle: sniff.windowTitle });
   let cap: Capture | null = null;
+  let unchanged = false;
   // "Kapat'a bas" gibi ekranda öğe bulmayı gerektiren isteklerde koordinat sorulmaz: önce ekranı al (otomatik).
   // Kullanıcı koordinat verdiyse (ör. "100,200'e tıkla") ekran görüntüsü gerekmez.
   // press_element/type_element niyetinde ekran görüntüsüne gerek yok: AT-SPI Action/EditableText kullanılır.
@@ -296,10 +312,14 @@ async function converse(o: {
     step(`Ekran görüntüsü gönderilmedi: ${chosen.provider.label} uzak sağlayıcı (Ayarlar > Model'den izin verilebilir)`, "deny");
     if (autoCapture) step("Bulamadım: ekran görüntüsü olmadan düğme aranamaz; tıklama yapılmadı.", "deny");
   } else if (wantsShot) {
-    const c = await captureScreen();
-    if (c.ok) {
-      cap = c;
-      step(`${autoCapture ? "Ekran görüldü (otomatik" : "Ekran görüldü ("}${c.backend}, ${c.width}x${c.height})`, "screen");
+    const c = await captureScreenForModel();
+    if (c.ok && "unchanged" in c && c.unchanged) {
+      unchanged = true;
+      step("Değişim yok: ekran önceki kareyle aynı", "screen");
+    } else if (c.ok) {
+      cap = c as Capture;
+      const reg = cap.change === "small" && cap.region ? ` — değişen bölge ${cap.region.x},${cap.region.y} ${cap.region.w}x${cap.region.h}` : "";
+      step(`${autoCapture ? "Ekran görüldü (otomatik" : "Ekran görüldü ("}${cap.backend}, ${cap.width}x${cap.height})${reg}`, "screen");
     } else {
       step(`Ekran alınamadı: ${c.tried.join(" | ")}`, "error");
       if (autoCapture) step("Bulamadım: ekran görüntüsü alınamadığı için düğme bulunamadı; tıklama yapılmadı.", "deny");
@@ -314,6 +334,7 @@ async function converse(o: {
     live: sec.liveMode,
     window: windowText,
     cap,
+    unchanged,
     cwd: s.worktree,
     skills: parsed.skills.flatMap((k) => (k.content ? [k.content] : [])),
     geometry,
@@ -408,10 +429,14 @@ async function converse(o: {
         step(`Ekran görüntüsü gönderilemez: ${chosen.provider.label} uzak sağlayıcı`, "deny");
         screenRequested = false;
       } else {
-        const c = await captureScreen();
-        if (c.ok) {
-          cap = c;
-          step(`Ekran görüntüsü istendi (${c.backend}, ${c.width}x${c.height})`, "screen");
+        const c = await captureScreenForModel();
+        if (c.ok && "unchanged" in c && c.unchanged) {
+          step("Değişim yok: ekran önceki kareyle aynı", "screen");
+          screenRequested = false;
+        } else if (c.ok) {
+          cap = c as Capture;
+          const reg = cap.change === "small" && cap.region ? ` — değişen bölge ${cap.region.x},${cap.region.y} ${cap.region.w}x${cap.region.h}` : "";
+          step(`Ekran görüntüsü istendi (${cap.backend}, ${cap.width}x${cap.height})${reg}`, "screen");
         } else {
           step(`Ekran alınamadı: ${c.tried.join(" | ")}`, "error");
           screenRequested = false;

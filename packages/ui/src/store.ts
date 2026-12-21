@@ -32,6 +32,7 @@ export type State = {
   proposalTick: number; // öneri değişince Git Diff yenilenir
   multiTick: number; // çoklu çalıştırma güncellemesi
   agentTask: AgentTaskView | null; // FAZ C: son ajan görevi (SSE agent:task)
+  wakeTick: number; // daemon "wake" olayı sayacı — ada uyandırma kelimesini duyduğunda artar
 };
 
 let state: State = {
@@ -62,6 +63,7 @@ let state: State = {
   proposalTick: 0,
   multiTick: 0,
   agentTask: null,
+  wakeTick: 0,
 };
 
 const listeners = new Set<() => void>();

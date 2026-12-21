@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { api, BASE, postStream } from "../api";
+import { useStore } from "../store";
 import { IconMic } from "./Icons";
 
 type VoiceStatus = {
@@ -28,10 +29,24 @@ export function VoiceButton({ onText }: { onText: (t: string) => void }) {
   const [ear, setEar] = useState<VoiceStatus | null>(null);
   const [loaded, setLoaded] = useState(false); // kulak modeli yüklendi mi? (ilk sefer ~20-30 sn)
   const warmed = useRef(false);
+  const wakeTick = useStore((s) => s.wakeTick);
 
   useEffect(() => {
     api<VoiceStatus>("/voice/status").then(setEar).catch(() => setEar(null));
   }, []);
+
+  /**
+   * Uyandırma kelimesi (daemon SSE `wake`) → canlı dinlemeyi başlat.
+   * Sayfa açılırken eski sayaç değeri tetiklemesin diye ilk değer yok sayılır;
+   * zaten dinliyorsa (earCtrl / MediaRecorder) yeni oturum AÇILMAZ.
+   */
+  const seenWake = useRef(wakeTick);
+  useEffect(() => {
+    if (wakeTick === seenWake.current) return;
+    seenWake.current = wakeTick;
+    if (earCtrl.current || rec.current) return;
+    void startLive();
+  }, [wakeTick]);
 
   /** Üzerine gelince modeli arka planda ısıt (ilk basış beklemesin); bir kez denenir. */
   function hoverWarm() {

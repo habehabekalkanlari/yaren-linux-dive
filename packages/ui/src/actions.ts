@@ -276,4 +276,6 @@ function onEvent(ev: string, d: any) {
   else if (ev === "chat:no_model" && d.session === get().activeId) set({ noModel: { tried: d.tried ?? [] } });
   // FAZ C: ajan görevi güncellendi → Ada durum satırı sayfa yenilemeden güncellenir
   else if (ev === "agent:task" && d?.task) set({ agentTask: d.task as AgentTaskView });
+  // Uyandırma kelimesi: ada kulağa geçer, VoiceButton sayaç değişince canlı dinlemeyi başlatır
+  else if (ev === "wake") set((s) => ({ wakeTick: s.wakeTick + 1 }));
 }

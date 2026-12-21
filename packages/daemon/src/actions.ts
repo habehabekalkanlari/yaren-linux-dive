@@ -1,3 +1,4 @@
+import { fetchWeather, webSearch } from "./web";
 import { audit } from "./audit";
 import { guideAgentSpeechText, runGuideFlow, type GuideResult } from "./guide";
 import type { PressServiceLike } from "./press";
@@ -29,6 +30,8 @@ export type Action =
   | { action: "exec"; command: string }
   | { action: "file_write"; path: string; content: string }
   | { action: "mcp"; server: string; tool: string; args?: unknown }
+  | { action: "weather"; city?: string }
+  | { action: "web_search"; query: string }
   | { action: "guide_element"; query: string }
   | { action: "press_element"; query: string }
   | { action: "type_element"; query: string; text: string; enter?: boolean }
@@ -94,6 +97,10 @@ export function validateAction(raw: any): Action | null {
         : null;
     case "mcp":
       return typeof raw.server === "string" && typeof raw.tool === "string" ? { action: "mcp", server: raw.server, tool: raw.tool, args: raw.args } : null;
+    case "weather":
+      return { action: "weather", city: str(raw.city)?.trim() || undefined };
+    case "web_search":
+      return typeof raw.query === "string" && raw.query.trim() ? { action: "web_search", query: raw.query.trim().slice(0, 200) } : null;
     case "guide_element":
       return typeof raw.query === "string" && raw.query.trim() ? { action: "guide_element", query: raw.query.trim().slice(0, 200) } : null;
     case "press_element":
@@ -142,6 +149,25 @@ export async function runAction(a: Action, ctx: ActionCtx): Promise<ActionResult
       if (r.outcome === "cancelled") return { status: "denied", message: r.message };
       if (r.outcome === "failed") return { status: "error", message: r.message };
       return { status: "executed", message: r.message };
+    } catch (e: any) {
+      return { status: "error", message: String(e?.message ?? e) };
+    }
+  }
+  if (a.action === "weather") {
+    try {
+      const msg = await fetchWeather(a.city || "Istanbul");
+      return { status: "executed", message: msg, output: msg };
+    } catch (e: any) {
+      return { status: "error", message: String(e?.message ?? e) };
+    }
+  }
+  if (a.action === "web_search") {
+    try {
+      const hits = await webSearch(a.query, 5);
+      const out = hits.length
+        ? hits.map((h, i) => `${i + 1}. ${h.title}\n   ${h.snippet}\n   ${h.url}`).join("\n")
+        : "Sonuç bulunamadı.";
+      return { status: "executed", message: `${hits.length} sonuç bulundu`, output: out };
     } catch (e: any) {
       return { status: "error", message: String(e?.message ?? e) };
     }
@@ -334,6 +360,10 @@ export function describe(a: Action): { kind: ActionKind; summary: string; detail
       return { kind: "exec", summary: "Komut çalıştır (sandbox, ağsız)", detail: a.command };
     case "file_write":
       return { kind: "file_write", summary: `Dosya yaz: ${a.path}`, detail: `${a.path}\n---\n${a.content.slice(0, 1500)}${a.content.length > 1500 ? "\n…" : ""}` };
+    case "weather":
+      return { kind: "info" as ActionKind, summary: "Hava durumu", detail: a.city ?? "Istanbul" };
+    case "web_search":
+      return { kind: "info" as ActionKind, summary: "Web araması", detail: a.query };
     case "guide_element":
       return { kind: "info" as ActionKind, summary: `Ekranda göster: ${a.query}`, detail: a.query };
     case "press_element":

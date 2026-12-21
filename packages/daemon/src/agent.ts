@@ -67,9 +67,12 @@ function systemPrompt(o: {
     '{"action":"type","text":"merhaba"}',
     '{"action":"exec","command":"git status"}',
     '{"action":"file_write","path":"src/a.ts","content":"..."}',
+    '{"action":"weather","city":"Istanbul"}',
+    '{"action":"web_search","query":"güncel haberler"}',
     '{"action":"guide_element","query":"Close Tab"}',
     '{"action":"press_element","query":"Yeni sohbet"}',
     '{"action":"type_element","query":"Arama","text":"kediler"}',
+    "Hava durumu, güncel haber veya internet bilgisi sorulduğunda ASLA exec/curl kullanma (sandbox ağsızdır); doğrudan weather veya web_search eylemini kullan.",
     "Guide aracı (guide_element): Ekrandaki bir öğeyi bulup işaret etmek için kullanılır; tıklama yapmaz. Kullanıcı \"Close Tab nerede\", \"Yeni sohbet nerede abi\", \"Close Tab'ı göster\" gibi EKRANDAKİ bir öğeyi sorarsa SADECE {\"action\":\"guide_element\",\"query\":\"<öğe adı>\"} bloğunu yaz. \"nerede\" geçen her cümlede çağırma (ör. \"ev nerede\", \"hava durumu nerede\" guide değildir). Bulunursa \"<ad> burada abi.\", bulunamazsa \"Bulamadım abi, ekranda göremiyorum.\" de; tooBroad/noCoords durumunda aracın verdiği mevcut metni koru.",
     ...(o.guideQuery
       ? [`Kullanıcı ekrandaki bir öğeyi soruyor: "${o.guideQuery}". Bu istek için guide_element aracını kullan: {"action":"guide_element","query":${JSON.stringify(o.guideQuery)}}`]

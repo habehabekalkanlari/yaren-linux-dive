@@ -27,6 +27,14 @@ describe("detectLanguage", () => {
     expect(detectLanguage("ok")).toBe("tr");
   });
 
+  test("uyandırma cevapları Türkçe kalır: 'efendim' ve 'dinliyorum' (Türkçe karakter yok)", () => {
+    // server.ts uyandırmada "efendim abi" der; /voice/ear/stream çift başlatmada "Zaten dinliyorum" der.
+    // İkisi de Türkçe karakter içermez → sözlük olmadan 'en' sanılıp Chotu ile okunurdu.
+    for (const t of ["efendim", "Efendim abi", "EFENDİM", "dinliyorum", "Dinliyorum, buyrun"]) {
+      expect(detectLanguage(t)).toBe("tr");
+    }
+  });
+
   test("'abi' inside a longer English sentence does not decide Turkish", () => {
     expect(detectLanguage("Hello abi")).toBe("en");
     expect(detectLanguage("thanks abi")).toBe("en");

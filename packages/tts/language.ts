@@ -7,6 +7,8 @@ const TURKISH_CHARS = "çğıİöşüÇĞÖŞÜ";
 
 const TURKISH_WORDS = [
   "merhaba",
+  "efendim",
+  "dinliyorum",
   "nasıl",
   "evet",
   "hayır",

@@ -10,8 +10,8 @@ import { installLogCapture } from "./logging";
 import { AgentTasks, runChat } from "./agent";
 import { BriefingService } from "./briefing";
 import { audit, tailAudit } from "./audit";
-import { listSkills, SLASH_COMMANDS } from "./composer";
-import { AUDIT_PATH, DATA_DIR, HOST, PORT, UI_DIST, WORKTREE_ROOT, ensureDataDirs } from "./config";
+import { listSkills } from "./composer";
+import { DATA_DIR, HOST, PORT, UI_DIST, WORKTREE_ROOT, ensureDataDirs } from "./config";
 import { BadJsonError, bad, body, guard, guardBody, json, resolveRequestId, sse } from "./http";
 import { getSetting, openDb, setSetting } from "./db";
 import { activeWindow, captureScreen, lastPointerPosition, readScreenGeometry, rememberForeignWindow, screenScale, which, ydotoolStatus } from "./desktop";
@@ -42,8 +42,7 @@ import {
   onboardingStepOnSettingsOpen,
   sanitizeCredentialFreeStatus,
 } from "./onboarding";
-import { SPEC_TIMING, predictSpeculativeIntent, preparePlan, speculativePrewarmEnabled } from "./speculation";
-import { classifyConfirmationReply } from "./safety";
+
 import { cancelTts, getEchoState, setTtsEmitter, speakTts, tts, ttsStatus } from "./tts";
 import { DEFAULT_ECHO_GRACE_MS, shouldDropTranscript } from "./echo-guard";
 import { guideAgentSpeechText, listAtspiWindows, lookupGuide, pressAtspiNode, readAtspiNode, readAtspiWindow, runGuideFlow, typeAtspiNode } from "./guide";
@@ -52,6 +51,8 @@ import { ReadService } from "./read";
 import { TypeService, type TypeReplyOutcome } from "./type";
 import { TaskService } from "./task";
 import { WorkflowService, WorkflowStore } from "./workflows";
+import { predictSpeculativeIntent, preparePlan, speculativePrewarmEnabled } from "./speculation";
+import { classifyConfirmationReply } from "./safety";
 import { registerMemoryRoutes } from "./routes/memory";
 import { registerScheduleRoutes } from "./routes/schedules";
 import { registerSnapRoutes } from "./routes/snap";
@@ -59,6 +60,9 @@ import { registerAgentRoutes } from "./routes/agent";
 import { registerPendingRoutes } from "./routes/pending";
 import { registerDesktopRoutes } from "./routes/desktop";
 import { registerModelRoutes } from "./routes/models";
+import { registerGitRoutes } from "./routes/git";
+import { registerMetaRoutes } from "./routes/meta";
+import { registerWorkflowRoutes } from "./routes/workflows";
 
 const VERSION = "0.1.0";
 ensureDataDirs();
@@ -843,22 +847,10 @@ on("POST", "/terminal/create", async (req) => {
 });
 on("DELETE", "/terminal/:id", (_r, _u, [id]) => (pty.kill(id), json({ ok: true })));
 
-/* ---- git ---- */
-on("GET", "/git/status", async (_r, url) => {
-  const sid = url.searchParams.get("session");
-  const s = sid ? sessions.get(sid) : null;
-  const path = url.searchParams.get("path") || s?.worktree || s?.project;
-  if (!path) return json({ ok: false, error: "Bu oturumda proje/worktree yok", files: [], diff: s ? (sessions.savedDiff(s.id) ?? "") : "" });
-  const st = await gitStatus(path);
-  if (!st.ok && s) return json({ ...st, diff: sessions.savedDiff(s.id) ?? "", restored: true }); // worktree silinmişse son diff.patch
-  if (s && st.ok) await sessions.snapshot(s.id).catch(() => {}); // görülen diff her zaman diske de yazılır
-  return json(st);
-});
+registerGitRoutes(on, { sessions, gitStatus, json });
 
 /* ---- MCP / composer / audit / ayarlar ---- */
-on("GET", "/mcp/tools", async () => json(await listAllTools()));
-on("GET", "/composer", () => json({ commands: SLASH_COMMANDS, skills: listSkills() }));
-on("GET", "/audit", (_r, url) => json({ path: AUDIT_PATH, entries: tailAudit(Number(url.searchParams.get("limit") || 100)) }));
+registerMetaRoutes(on, { listAllTools, listSkills, tailAudit, json });
 on("GET", "/settings", () => json(settings()));
 on("POST", "/settings", async (req) => {
   const b = await body(req);
@@ -935,20 +927,9 @@ on("POST", "/onboarding", async (req) => {
   return json(next.onboarding);
 });
 
-on("POST", "/confirm/reply", async (req) => {
-  const b = await body(req);
-  return json({ intent: classifyConfirmationReply(String(b.text ?? "")) });
-});
+registerWorkflowRoutes(on, { workflows, classifyConfirmationReply, speculativePrewarmEnabled, predictSpeculativeIntent, preparePlan, json, bad, body });
 /* ---- run_task: bekleyen görev zinciri ---- */
-on("GET", "/workflows", () => json({ workflows: workflows.list() }));
-on("DELETE", "/workflows/:id", (_r, _u, [id]) => (workflows.remove(id) ? json({ ok: true }) : bad("Tarif yok", 404)));
 registerPendingRoutes(on, { taskService: taskServiceRef, pressService, typeService, presentTaskStep, sayOut, json, body });
-on("GET", "/speculation/status", () => json({ timing: SPEC_TIMING, prewarm: speculativePrewarmEnabled(), note: "Speculation yalnızca hazırlık yapar; tıklamaz, yazmaz, açmaz" }));
-on("POST", "/speculation/predict", async (req) => {
-  const b = await body(req);
-  const intent = predictSpeculativeIntent(String(b.text ?? ""));
-  return json({ intent, prepare: preparePlan(intent) });
-});
 
 registerMemoryRoutes(on, { memory, json, bad, body });
 

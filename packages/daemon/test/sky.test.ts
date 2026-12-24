@@ -6,6 +6,10 @@ import { fakeOllama, post, readSse, startDaemon } from "./helpers";
 
 const ydo = fakeYdotool();
 const OFF = { ...ydo.env, YAREN_SCHEDULER: "0" };
+
+/** Gerçek kscreen-doctor ikilisi kurulu mu? (KDE dışı ortamlarda ilgili test atlanır) */
+const HAS_KSCREEN = !!Bun.which("kscreen-doctor");
+const KSCREEN_SKIP = HAS_KSCREEN ? "" : " [SKIP: kscreen-doctor yok]";
 const PORTS = (p: number): [number, number, number] => [p, p + 1, p + 2];
 
 const KS_ANSI = [
@@ -70,7 +74,7 @@ describe("1) Otomatik ekran okuma — kscreen-doctor -o → Geometry: 0,0 WxH", 
     }
   });
 
-  test("gerçek kscreen-doctor -o çalıştırılır (override boş)", async () => {
+  test.skipIf(!HAS_KSCREEN)("gerçek kscreen-doctor -o çalıştırılır (override boş)" + KSCREEN_SKIP, async () => {
     const d = await startDaemon({ port: 14263, providerPorts: PORTS(14271), env: { ...OFF, YAREN_SCREEN_GEOMETRY: "" } });
     try {
       const info = await (await fetch(`${d.base}/screen/info`)).json();

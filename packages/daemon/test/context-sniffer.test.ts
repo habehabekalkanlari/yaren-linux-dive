@@ -8,7 +8,37 @@ import { fakeYdotool } from "./fake-ydotool";
 import { fakeOllama, makeRepo, post, readSse, startDaemon } from "./helpers";
 
 const ydo = fakeYdotool();
-const OFF = { ...ydo.env, YAREN_SCHEDULER: "0" };
+// YAREN_PRIMARY_SELECTION="": testler gerçek pano/seçimi okumaz (ortamdan bağımsız).
+const OFF = { ...ydo.env, YAREN_SCHEDULER: "0", YAREN_PRIMARY_SELECTION: "" };
+
+/** /proc/<pid>/cwd erişilebilir mi? (Linux dışı/kısıtlı ortamlarda testler atlanır) */
+const PROC_OK = (() => {
+  try {
+    readlinkSync("/proc/self/cwd");
+    return true;
+  } catch {
+    return false;
+  }
+})();
+const PROC_SKIP = PROC_OK ? "" : " [SKIP: /proc/<pid>/cwd erişimi yok]";
+
+/** Canlı KWin watcher bağımlılığı: KDE Wayland + gdbus/journalctl + KWin D-Bus betikleme. */
+const KW = (() => {
+  if (process.env.XDG_SESSION_TYPE !== "wayland") return { ok: false, why: "Wayland değil" };
+  if (!(process.env.XDG_CURRENT_DESKTOP || "").toUpperCase().includes("KDE")) return { ok: false, why: "KDE/KWin masaüstü değil" };
+  if (!Bun.which("gdbus") || !Bun.which("journalctl")) return { ok: false, why: "gdbus/journalctl yok" };
+  try {
+    const r = Bun.spawnSync(
+      ["gdbus", "call", "--session", "--dest", "org.freedesktop.DBus", "--object-path", "/org/freedesktop/DBus", "--method", "org.freedesktop.DBus.NameHasOwner", "org.kde.KWin"],
+      { stdout: "pipe", stderr: "ignore", timeout: 2000 },
+    );
+    if (!r.stdout.toString().includes("true")) return { ok: false, why: "org.kde.KWin D-Bus servisi yok" };
+  } catch {
+    return { ok: false, why: "KWin D-Bus sorgusu başarısız" };
+  }
+  return { ok: true, why: "" };
+})();
+const KW_SKIP = KW.ok ? "" : ` [SKIP: canlı KWin watcher yok — ${KW.why}]`;
 
 /** Verilen cwd'de yaşayan bir süreç başlat (pencere sürecini taklit eder). */
 function spawnIn(cwd: string) {
@@ -17,7 +47,7 @@ function spawnIn(cwd: string) {
 }
 
 describe("Görev 1 — context-sniffer: /proc cwd + git + seçim", () => {
-  test("cwdOfPid: süreç nerede başlatıldıysa orası; sh'de cd edilince yeni dizin; geçersiz pid → ''", async () => {
+  test.skipIf(!PROC_OK)("cwdOfPid: süreç nerede başlatıldıysa orası; sh'de cd edilince yeni dizin; geçersiz pid → ''" + PROC_SKIP, async () => {
     const repo = makeRepo({ "a.txt": "x\n" });
     const proj = spawnIn(repo); // VS Code proje kökünde açılmış gibi
     const other = mkdtempSync(join(tmpdir(), "yaren-sh-"));
@@ -42,17 +72,17 @@ describe("Görev 1 — context-sniffer: /proc cwd + git + seçim", () => {
     expect(readGitBranchFast(mkdtempSync(join(tmpdir(), "yaren-norepo-")))).toBe("");
   });
 
-  test("repo cwd'li süreç: cwd + gitBranch + dirtyFiles döner; repo değilse git alanları yok", async () => {
+  test.skipIf(!PROC_OK)("repo cwd'li süreç: cwd + gitBranch + dirtyFiles döner; repo değilse git alanları yok" + PROC_SKIP, async () => {
     const repo = makeRepo({ "a.txt": "ilk\n" });
     writeFileSync(join(repo, "a.txt"), "değişti\n");
     writeFileSync(join(repo, "yeni.txt"), "y\n");
     const proj = spawnIn(repo);
     try {
       const win = { title: "a.txt - Visual Studio Code", appClass: "code", pid: proj.pid };
-      let p = await sniffContext({ window: win, gitBudgetMs: 100 });
+      let p = await sniffContext({ window: win, gitBudgetMs: 100, selectedText: "" });
       for (let i = 0; i < 150 && !(p.dirtyFiles && p.dirtyFiles.length >= 2); i++) {
         await Bun.sleep(100);
-        p = await sniffContext({ window: win, gitBudgetMs: 100 });
+        p = await sniffContext({ window: win, gitBudgetMs: 100, selectedText: "" });
       }
       expect(p.windowTitle).toBe("a.txt - Visual Studio Code");
       expect(p.appClass).toBe("code");
@@ -68,7 +98,7 @@ describe("Görev 1 — context-sniffer: /proc cwd + git + seçim", () => {
     const dir = mkdtempSync(join(tmpdir(), "yaren-term-"));
     const term = spawnIn(dir);
     try {
-      const p = await sniffContext({ window: { title: "zsh", appClass: "konsole", pid: term.pid } });
+      const p = await sniffContext({ window: { title: "zsh", appClass: "konsole", pid: term.pid }, selectedText: "" });
       expect(p.cwd).toBe(dir);
       expect("gitBranch" in p).toBe(false);
       expect("dirtyFiles" in p).toBe(false);
@@ -83,7 +113,7 @@ describe("Görev 1 — canlı masaüstü: pencere (KWin watcher) + <30ms sıcak 
     await stopWindowWatcher();
   });
 
-  test("aktif pencere + cwd tutarlı; sıcak çağrı ortalaması <30ms", async () => {
+  test.skipIf(!KW.ok)("aktif pencere + cwd tutarlı; sıcak çağrı ortalaması <30ms" + KW_SKIP, async () => {
     await startWindowWatcher();
     let p = await sniffContext({ waitWindowMs: 4000 });
     for (let i = 0; i < 40 && p.pid === 0; i++) {

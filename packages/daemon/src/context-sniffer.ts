@@ -178,6 +178,9 @@ export function cwdOfPid(pid: number): string {
 let wlPaste: boolean | null = null;
 
 export async function readPrimarySelection(): Promise<string> {
+  // Test kancası: gerçek pano/seçim okunmadan sabit değer döner (YAREN_PRIMARY_SELECTION="" → yok)
+  const override = process.env.YAREN_PRIMARY_SELECTION;
+  if (override !== undefined) return override.replace(/\0/g, "").slice(0, 8000);
   if (wlPaste === null) wlPaste = which("wl-paste");
   if (!wlPaste) return "";
   try {
@@ -257,6 +260,8 @@ export type SniffOptions = {
   waitWindowMs?: number;
   /** git ilk çağrıda en fazla bu kadar beklenir; yetişmezse arka planda yenilenir. */
   gitBudgetMs?: number;
+  /** Test kancası: pano/seçim okumadan bu metni kullan. */
+  selectedText?: string;
 };
 
 export async function sniffContext(opts: SniffOptions = {}): Promise<ContextPayload> {
@@ -265,7 +270,7 @@ export async function sniffContext(opts: SniffOptions = {}): Promise<ContextPayl
     opts.window
       ? Promise.resolve<ActiveWindow>({ ok: true, title: opts.window.title, app: opts.window.appClass, pid: opts.window.pid, source: "override" })
       : currentWindow(opts.waitWindowMs ?? 1200),
-    readPrimarySelection(),
+    opts.selectedText !== undefined ? Promise.resolve(opts.selectedText) : readPrimarySelection(),
   ]);
   const w = win.ok
     ? { title: win.title, app: win.app, pid: win.pid }

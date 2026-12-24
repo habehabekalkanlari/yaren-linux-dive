@@ -4,7 +4,7 @@
  */
 import { join } from "node:path";
 import { runAction, validateAction } from "./actions";
-import { TicketStore, ensureToken, safeEqual } from "./auth";
+import { TicketStore, createAuthorizer, ensureToken } from "./auth";
 import { installLogCapture } from "./logging";
 import { AgentTasks, runChat } from "./agent";
 import { BriefingService } from "./briefing";
@@ -218,28 +218,8 @@ const scheduler = new Scheduler(
 
 /* ---------- HTTP/SSE/guard yardımcıları ./http.ts'te ---------- */
 
-/* ---------- kimlik doğrulama: Authorization: Bearer <token> (tek istisna GET /health) ---------- */
-const yetkiYok = () =>
-  new Response(JSON.stringify({ error: "yetki yok" }), {
-    status: 401,
-    headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" },
-  });
-
-function bearerToken(req: Request): string | null {
-  const h = (req.headers.get("authorization") ?? "").trim();
-  const m = /^Bearer\s+(.+)$/i.exec(h);
-  return m ? m[1].trim() : null;
-}
-
-function authorized(req: Request, url: URL, ticketAllowed: boolean): boolean {
-  const b = bearerToken(req);
-  if (b && safeEqual(b, TOKEN)) return true;
-  if (ticketAllowed) {
-    const t = url.searchParams.get("ticket");
-    if (t && tickets.consume(t)) return true;
-  }
-  return false;
-}
+/* ---------- kimlik doğrulama: Authorization: Bearer <token> (auth.ts) ---------- */
+const { yetkiYok, bearerToken, authorized } = createAuthorizer({ token: TOKEN, tickets });
 
 /* ---------- ayarlar (settings-store.ts) ---------- */
 const settings = createSettings(db);

@@ -71,3 +71,40 @@ export class TicketStore {
     for (const [k, exp] of this.tickets) if (now > exp) this.tickets.delete(k);
   }
 }
+
+/**
+ * HTTP kimlik doğrulama yardımcıları: Authorization: Bearer <token> veya (yalnızca izin verilen
+ * uçlarda) tek kullanımlık SSE/WS ticket'ı. TOKEN ve ticket deposu dışarıdan enjekte edilir.
+ */
+export type AuthorizerDeps = {
+  token: string;
+  tickets: { consume(ticket: string): boolean };
+};
+
+export function createAuthorizer(deps: AuthorizerDeps) {
+  const { token, tickets } = deps;
+
+  const yetkiYok = () =>
+    new Response(JSON.stringify({ error: "yetki yok" }), {
+      status: 401,
+      headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" },
+    });
+
+  function bearerToken(req: Request): string | null {
+    const h = (req.headers.get("authorization") ?? "").trim();
+    const m = /^Bearer\s+(.+)$/i.exec(h);
+    return m ? m[1].trim() : null;
+  }
+
+  function authorized(req: Request, url: URL, ticketAllowed: boolean): boolean {
+    const b = bearerToken(req);
+    if (b && safeEqual(b, token)) return true;
+    if (ticketAllowed) {
+      const t = url.searchParams.get("ticket");
+      if (t && tickets.consume(t)) return true;
+    }
+    return false;
+  }
+
+  return { yetkiYok, bearerToken, authorized };
+}

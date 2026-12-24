@@ -11,7 +11,7 @@ import { AgentTasks, runChat } from "./agent";
 import { BriefingService } from "./briefing";
 import { audit, tailAudit } from "./audit";
 import { listSkills } from "./composer";
-import { DATA_DIR, HOST, PORT, UI_DIST, WORKTREE_ROOT, ensureDataDirs } from "./config";
+import { DATA_DIR, HOST, PORT, UI_DIST, ensureDataDirs } from "./config";
 import { BadJsonError, bad, body, guard, guardBody, json, resolveRequestId, sse } from "./http";
 import { getSetting, openDb, setSetting } from "./db";
 import { activeWindow, captureScreen, lastPointerPosition, readScreenGeometry, rememberForeignWindow, screenScale, which, ydotoolStatus } from "./desktop";
@@ -63,6 +63,9 @@ import { registerModelRoutes } from "./routes/models";
 import { registerGitRoutes } from "./routes/git";
 import { registerMetaRoutes } from "./routes/meta";
 import { registerWorkflowRoutes } from "./routes/workflows";
+import { registerSystemRoutes } from "./routes/system";
+import { registerTerminalRoutes } from "./routes/terminal";
+import { registerMultirunRoutes } from "./routes/multirun";
 
 const VERSION = "0.1.0";
 ensureDataDirs();
@@ -457,30 +460,7 @@ async function selectedStatus(timeoutMs = 1500) {
   }
 }
 
-on("GET", "/health", () => json({ ok: true }));
-
-/** Ayrıntılı durum (token ister): eski /health gövdesi. */
-on("GET", "/status", async () => {
-  const [sel, ydo] = await Promise.all([selectedStatus(800), ydotoolStatus()]);
-  const anyModel = sel.up && sel.models.length > 0;
-  const providers = [{ id: sel.id, label: sel.label, up: sel.up, models: sel.models.length, error: sel.error, selected: true, remote: sel.remote }];
-  return json({
-    ok: true,
-    name: "yaren-linux-dive",
-    version: VERSION,
-    pid: process.pid,
-    rss_mb: Math.round(process.memoryUsage().rss / 1048576),
-    session_type: process.env.XDG_SESSION_TYPE ?? null,
-    desktop: process.env.XDG_CURRENT_DESKTOP ?? null,
-    model: anyModel ? "var" : "Model yok",
-    providers,
-    ydotool: ydo,
-    live: sec.liveMode,
-    mode: sec.mode,
-    data_dir: DATA_DIR,
-    worktree_root: WORKTREE_ROOT,
-  });
-});
+registerSystemRoutes(on, { version: VERSION, selectedStatus, ydotoolStatus, sec, json });
 
 /* ---- SSE ticket: EventSource/başlık gönderemeyen istemciler için 30 sn geçerli, tek kullanımlık ---- */
 on("POST", "/events/ticket", () => json(tickets.issue()));
@@ -588,23 +568,7 @@ on("POST", "/proposals/:id/accept", async (req, _u, [id]) => {
 });
 
 /* ---- Çoklu çalıştırma ---- */
-on("POST", "/multirun", async (req) => {
-  const b = await body(req);
-  const r = multiruns.start(String(b.session ?? ""), String(b.text ?? ""), b.runs);
-  return r.ok ? json(r) : bad(r.error);
-});
-on("GET", "/multirun/:id", (_r, _u, [id]) => {
-  const m = multiruns.get(id);
-  if (!m) return bad("Yok", 404);
-  return json({ ...m, diffs: Object.fromEntries(m.runs.map((r) => [r.key, proposals.runDiffs(r.key)])) });
-});
-on("GET", "/sessions/:id/multiruns", (_r, _u, [id]) => json({ multiruns: multiruns.listFor(id) }));
-on("POST", "/multirun/:id/choose", async (req, _u, [id]) => {
-  const b = await body(req);
-  const r = multiruns.choose(id, String(b.key ?? ""));
-  return r.ok ? json(r) : bad(r.error, 409);
-});
-on("POST", "/multirun/:id/stop", (_r, _u, [id]) => json({ stopped: multiruns.stop(id) }));
+registerMultirunRoutes(on, { multiruns, proposals, json, bad, body });
 
 registerScheduleRoutes(on, { scheduler, json, bad, body });
 
@@ -840,12 +804,7 @@ on("POST", "/live", async (req) => {
 });
 
 /* ---- terminal (WS /terminal/:id) — pty-manager ---- */
-on("GET", "/terminal", () => json({ terminals: pty.list() }));
-on("POST", "/terminal/create", async (req) => {
-  const b = await body(req);
-  return json(pty.create({ cwd: b.cwd, cols: b.cols, rows: b.rows }));
-});
-on("DELETE", "/terminal/:id", (_r, _u, [id]) => (pty.kill(id), json({ ok: true })));
+registerTerminalRoutes(on, { pty, json, body });
 
 registerGitRoutes(on, { sessions, gitStatus, json });
 

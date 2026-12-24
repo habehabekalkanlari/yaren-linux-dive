@@ -56,6 +56,8 @@ import { registerMemoryRoutes } from "./routes/memory";
 import { registerScheduleRoutes } from "./routes/schedules";
 import { registerSnapRoutes } from "./routes/snap";
 import { registerAgentRoutes } from "./routes/agent";
+import { registerPendingRoutes } from "./routes/pending";
+import { registerDesktopRoutes } from "./routes/desktop";
 
 const VERSION = "0.1.0";
 ensureDataDirs();
@@ -810,18 +812,17 @@ on("POST", "/chat/stop", async (req) => {
   return json({ stopped: !!c });
 });
 
-/* ---- ekran / pencere ---- */
-on("POST", "/screen/capture", async (req) => {
-  const b = await body(req);
-  const r = await captureScreen({ maxEdge: b.maxEdge ?? (settings().captureMaxEdge as number) });
-  return json(r, r.ok ? 200 : 503);
+registerDesktopRoutes(on, {
+  captureScreen,
+  sniffContext,
+  activeWindow,
+  rememberForeignWindow,
+  screenScale,
+  readScreenGeometry,
+  captureMaxEdge: () => settings().captureMaxEdge as number,
+  json,
+  body,
 });
-// Context-sniffer: 4 veri tek çağrıda (pencere + cwd + seçili metin + git), sıcak yol <30ms
-on("GET", "/context/sniff", async () => json(await sniffContext()));
-on("GET", "/window/active", async () => json(await activeWindow()));
-on("POST", "/window/remember", async () => (await rememberForeignWindow(), json({ ok: true })));
-// Ekran geometrisi otomatik okunur (kscreen-doctor -o → okunamazsa 2304x1296 / merkez 1152,648)
-on("GET", "/screen/info", async () => json({ scale: await screenScale(), geometry: await readScreenGeometry() }));
 
 /* ---- girdi: dry-run + izin kartı + audit runAction içinde ---- */
 const inputRoute =
@@ -971,34 +972,10 @@ on("POST", "/confirm/reply", async (req) => {
   const b = await body(req);
   return json({ intent: classifyConfirmationReply(String(b.text ?? "")) });
 });
-/* ---- press_element: bekleyen basma onayı ---- */
 /* ---- run_task: bekleyen görev zinciri ---- */
 on("GET", "/workflows", () => json({ workflows: workflows.list() }));
 on("DELETE", "/workflows/:id", (_r, _u, [id]) => (workflows.remove(id) ? json({ ok: true }) : bad("Tarif yok", 404)));
-on("GET", "/task/pending", () => json({ pending: taskServiceRef.pendingCount() }));
-on("POST", "/task/cancel", async (req) => {
-  const b = await body(req);
-  const session = typeof b.session === "string" && b.session ? b.session : null;
-  const cancelled = taskServiceRef.cancel(session, {
-    session,
-    step: (msg, kind, sid) => presentTaskStep(sid ?? session, msg, kind),
-    speak: sayOut,
-  });
-  return json({ cancelled });
-});
-on("GET", "/press/pending", () => json({ pending: pressService.pendingCount() }));
-on("POST", "/press/cancel", async (req) => {
-  const b = await body(req);
-  const session = typeof b.session === "string" && b.session ? b.session : null;
-  return json({ cancelled: pressService.cancel(session) });
-});
-/* ---- type_element: bekleyen yazma onayı ---- */
-on("GET", "/type/pending", () => json({ pending: typeService.pendingCount() }));
-on("POST", "/type/cancel", async (req) => {
-  const b = await body(req);
-  const session = typeof b.session === "string" && b.session ? b.session : null;
-  return json({ cancelled: typeService.cancel(session) });
-});
+registerPendingRoutes(on, { taskService: taskServiceRef, pressService, typeService, presentTaskStep, sayOut, json, body });
 on("GET", "/speculation/status", () => json({ timing: SPEC_TIMING, prewarm: speculativePrewarmEnabled(), note: "Speculation yalnızca hazırlık yapar; tıklamaz, yazmaz, açmaz" }));
 on("POST", "/speculation/predict", async (req) => {
   const b = await body(req);

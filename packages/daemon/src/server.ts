@@ -14,7 +14,7 @@ import { listSkills } from "./composer";
 import { DATA_DIR, HOST, PORT, UI_DIST, ensureDataDirs } from "./config";
 import { BadJsonError, bad, body, guard, guardBody, json, resolveRequestId, sse } from "./http";
 import { openDb, setSetting } from "./db";
-import { createSettings, islandSettings, onboardingSettings } from "./settings-store";
+import { createSettings } from "./settings-store";
 import { activeWindow, captureScreen, lastPointerPosition, readScreenGeometry, rememberForeignWindow, screenScale, which, ydotoolStatus } from "./desktop";
 import { cachedActiveWindowTitle, sniffContext, startWindowWatcher, stopWindowWatcher } from "./context-sniffer";
 import { status as gitStatus } from "./git";
@@ -34,15 +34,6 @@ import { startWake, stopWake } from "./voice-wake";
 import { pty } from "./pty-manager";
 import { SnapFeature } from "./snap";
 import { MemoryStore, memoryPath } from "./memory";
-import {
-  ONBOARDING_STEPS,
-  PERMISSION_DECISIONS,
-  PERMISSION_ITEMS,
-  canCompleteOnboarding,
-  detectOnboardingFlow,
-  onboardingStepOnSettingsOpen,
-  sanitizeCredentialFreeStatus,
-} from "./onboarding";
 
 import { cancelTts, getEchoState, setTtsEmitter, speakTts, tts, ttsStatus } from "./tts";
 import { DEFAULT_ECHO_GRACE_MS, shouldDropTranscript } from "./echo-guard";
@@ -67,6 +58,8 @@ import { registerWorkflowRoutes } from "./routes/workflows";
 import { registerSystemRoutes } from "./routes/system";
 import { registerTerminalRoutes } from "./routes/terminal";
 import { registerMultirunRoutes } from "./routes/multirun";
+import { registerSettingsRoutes } from "./routes/settings";
+import { registerCapabilityRoutes } from "./routes/capabilities";
 
 const VERSION = "0.1.0";
 ensureDataDirs();
@@ -770,25 +763,7 @@ registerGitRoutes(on, { sessions, gitStatus, json });
 
 /* ---- MCP / composer / audit / ayarlar ---- */
 registerMetaRoutes(on, { listAllTools, listSkills, tailAudit, json });
-on("GET", "/settings", () => json(settings()));
-on("POST", "/settings", async (req) => {
-  const b = await body(req);
-  const next = { ...settings() };
-  if (typeof b.hotkey === "string" && /^[A-Za-z0-9+ ]{3,40}$/.test(b.hotkey)) next.hotkey = b.hotkey;
-  if (typeof b.captureMaxEdge === "number") next.captureMaxEdge = Math.max(640, Math.min(2880, b.captureMaxEdge));
-  if (typeof b.snapEnabled === "boolean") next.snapEnabled = b.snapEnabled;
-  if (b.island && typeof b.island === "object") {
-    next.island = islandSettings({ ...settings().island, ...(b.island as Record<string, unknown>) });
-  }
-  if (b.agentMode === "fast" || b.agentMode === "plan") next.agentMode = b.agentMode;
-  if (b.onboarding && typeof b.onboarding === "object") {
-    next.onboarding = onboardingSettings({ ...settings().onboarding, ...(b.onboarding as Record<string, unknown>) });
-  }
-  setSetting(db, "app", next);
-  if (typeof b.snapEnabled === "boolean") snap.applySetting(next.snapEnabled === true);
-  broadcast("settings", next);
-  return json(next);
-});
+registerSettingsRoutes(on, { settings, db, setSetting, snap, broadcast, json, bad, body });
 
 /* ---- Yetenekler / Onboarding / Onay yanıtı / Speculation (tasarım entegrasyonu) ---- */
 
@@ -809,42 +784,7 @@ async function capabilities() {
   };
 }
 
-on("GET", "/capabilities", async () => json(await capabilities()));
-on("GET", "/onboarding", async () => {
-  const cap = await capabilities();
-  const saved = settings().onboarding;
-  const flow = detectOnboardingFlow({ brainOk: cap.brain.ok, earReady: cap.ear.ok });
-  const status = sanitizeCredentialFreeStatus(cap.brain.ok ? "Yerel Brain — 127.0.0.1:8080 bağlı" : `Yerel Brain: ${cap.brain.error ?? "bağlantı yok"}`);
-  return json({
-    flow,
-    oneClickApprove: flow === "A",
-    steps: ONBOARDING_STEPS,
-    step: saved.step,
-    stepOnOpen: onboardingStepOnSettingsOpen(),
-    permissions: PERMISSION_ITEMS,
-    decisions: PERMISSION_DECISIONS,
-    status,
-    completed: saved.completed && canCompleteOnboarding(cap.sttAvailable),
-    canComplete: canCompleteOnboarding(cap.sttAvailable),
-    capabilities: cap,
-  });
-});
-on("POST", "/onboarding", async (req) => {
-  const b = await body(req);
-  const nextOnb = onboardingSettings({
-    ...settings().onboarding,
-    ...(typeof b.step === "string" ? { step: b.step } : {}),
-    ...(b.completed !== undefined ? { completed: b.completed === true } : {}),
-  });
-  if (nextOnb.completed) {
-    const cap = await capabilities();
-    if (!canCompleteOnboarding(cap.sttAvailable)) return bad("Kurulum tamamlanamaz: STT hazır değil (Earlybird kulak / whisper.cpp)", 409);
-  }
-  const next = { ...settings(), onboarding: nextOnb };
-  setSetting(db, "app", next);
-  broadcast("settings", next);
-  return json(next.onboarding);
-});
+registerCapabilityRoutes(on, { capabilities, settings, db, setSetting, broadcast, json, bad, body });
 
 registerWorkflowRoutes(on, { workflows, classifyConfirmationReply, speculativePrewarmEnabled, predictSpeculativeIntent, preparePlan, json, bad, body });
 /* ---- run_task: bekleyen görev zinciri ---- */

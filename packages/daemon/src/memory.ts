@@ -9,6 +9,8 @@ import { Database } from "bun:sqlite";
 import { chmodSync, existsSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DATA_DIR } from "./config";
+import { containsSecret } from "./redact";
+export { containsSecret } from "./redact";
 
 export type TaskState = "active" | "paused" | "interrupted" | "completed";
 export const TASK_STATES: TaskState[] = ["active", "paused", "interrupted", "completed"];
@@ -24,17 +26,6 @@ export function memoryPath(dataDir: string = DATA_DIR): string {
   return join(dataDir, "memory.sqlite3");
 }
 
-const SECRET_PATTERNS = [
-  /\bsk-[A-Za-z0-9_-]{6,}/,
-  /\bghp_[A-Za-z0-9]{6,}/,
-  /\bAIza[0-9A-Za-z_-]{8,}/,
-  /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
-  /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{6,}/, // JWT
-];
-export function containsSecret(text: string): boolean {
-  const s = String(text ?? "");
-  return SECRET_PATTERNS.some((re) => re.test(s));
-}
 const IMAGE_DATA_RE = /data:image\/|data:application\/octet-stream|base64,[A-Za-z0-9+/=]{200,}/i;
 
 export function scopeTaskId(scope: NoteScope, taskId = 0): number | null {

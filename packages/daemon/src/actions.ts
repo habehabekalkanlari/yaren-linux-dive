@@ -389,26 +389,26 @@ export function describe(a: Action): { kind: ActionKind; summary: string; detail
     case "file_write":
       return { kind: "file_write", summary: `Dosya yaz: ${a.path}`, detail: `${a.path}\n---\n${a.content.slice(0, 1500)}${a.content.length > 1500 ? "\n…" : ""}` };
     case "weather":
-      return { kind: "info" as ActionKind, summary: "Hava durumu", detail: a.city ?? "Istanbul" };
+      return { kind: "info", summary: "Hava durumu", detail: a.city ?? "Istanbul" };
     case "web_search":
-      return { kind: "info" as ActionKind, summary: "Web araması", detail: a.query };
+      return { kind: "info", summary: "Web araması", detail: a.query };
     case "guide_element":
-      return { kind: "info" as ActionKind, summary: `Ekranda göster: ${a.query}`, detail: a.query };
+      return { kind: "info", summary: `Ekranda göster: ${a.query}`, detail: a.query };
     case "press_element":
-      return { kind: "info" as ActionKind, summary: `Ekrandaki öğeye bas: ${a.query}`, detail: a.query };
+      return { kind: "info", summary: `Ekrandaki öğeye bas: ${a.query}`, detail: a.query };
     case "type_element":
       return {
-        kind: "info" as ActionKind,
+        kind: "info",
         summary: `Ekrandaki alana yaz: ${a.query}`,
         detail: `${a.query}: ${a.text.slice(0, 200)}${a.enter ? " [Enter]" : ""}`,
       };
     case "read_element":
-      return { kind: "info" as ActionKind, summary: `Ekrandaki öğeyi oku: ${a.query}`, detail: a.query };
+      return { kind: "info", summary: `Ekrandaki öğeyi oku: ${a.query}`, detail: a.query };
     case "read_window":
-      return { kind: "info" as ActionKind, summary: `Pencereyi oku${a.title ? `: ${a.title}` : " (aktif)"}`, detail: a.title ?? "aktif pencere" };
+      return { kind: "info", summary: `Pencereyi oku${a.title ? `: ${a.title}` : " (aktif)"}`, detail: a.title ?? "aktif pencere" };
     case "run_task":
       return {
-        kind: "info" as ActionKind,
+        kind: "info",
         summary: `Görev zinciri (${a.steps.length} adım)`,
         detail: taskPlanMessage(a.steps),
       };

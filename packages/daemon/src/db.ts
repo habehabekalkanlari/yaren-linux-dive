@@ -1,5 +1,6 @@
 import { Database } from "bun:sqlite";
-import { chmodSync, existsSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync } from "node:fs";
+import { dirname } from "node:path";
 import { DB_PATH } from "./config";
 
 export type SessionRow = {
@@ -53,6 +54,7 @@ export type PermissionRow = {
 };
 
 export function openDb(path = DB_PATH) {
+  if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const fresh = !existsSync(path);
   const db = new Database(path, { create: true, strict: true });
   if (fresh) chmodSync(path, 0o600);

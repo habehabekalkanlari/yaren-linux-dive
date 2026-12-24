@@ -11,7 +11,8 @@ import { AgentTasks, runChat } from "./agent";
 import { BriefingService } from "./briefing";
 import { audit, tailAudit } from "./audit";
 import { listSkills, SLASH_COMMANDS } from "./composer";
-import { ALLOWED_HOSTS, ALLOWED_ORIGINS, AUDIT_PATH, CONTEXT_WARN_TOKENS, DATA_DIR, HOST, PORT, UI_DIST, WORKTREE_ROOT } from "./config";
+import { AUDIT_PATH, CONTEXT_WARN_TOKENS, DATA_DIR, HOST, PORT, UI_DIST, WORKTREE_ROOT, ensureDataDirs } from "./config";
+import { BadJsonError, bad, body, guard, guardBody, json, resolveRequestId, sse } from "./http";
 import { getSetting, openDb, setSetting } from "./db";
 import { activeWindow, captureScreen, lastPointerPosition, readScreenGeometry, rememberForeignWindow, screenScale, which, ydotoolStatus } from "./desktop";
 import { cachedActiveWindowTitle, sniffContext, startWindowWatcher, stopWindowWatcher } from "./context-sniffer";
@@ -53,6 +54,7 @@ import { TaskService } from "./task";
 import { WorkflowService, WorkflowStore } from "./workflows";
 
 const VERSION = "0.1.0";
+ensureDataDirs();
 /** Yerel token dosyadan okunur/üretilir; süreç yaşamı boyunca sabit kalır. */
 const TOKEN = ensureToken(DATA_DIR);
 registerSecret(TOKEN); // log/audit/chat redact'inde birebir maskelenir
@@ -108,30 +110,30 @@ function onWake(): void {
 }
 startWake(onWake);
 
-/** Sohbet cevabı: token'ları biriktir; bitince/hatada Piper ile oku + ada durumunu güncelle. */
-let chatSpeakBuf = "";
-let chatSpeakActive = false;
-function chatSpeakStart() {
-  chatSpeakBuf = "";
-  chatSpeakActive = true;
+/** Sohbet cevabı: token'ları oturum bazlı biriktir; bitince/hatada Piper ile oku + ada durumunu güncelle. */
+const chatSpeakBufs = new Map<string, string>();
+function chatSpeakStart(sessionId: string) {
+  chatSpeakBufs.set(sessionId, "");
   setPresence("voice");
 }
-function chatSpeakEvent(ev: string, data: unknown) {
-  if (!chatSpeakActive) return;
+function chatSpeakEnd(sessionId: string) {
+  chatSpeakBufs.delete(sessionId);
+  if (chatSpeakBufs.size === 0) setPresence("idle");
+}
+function chatSpeakEvent(sessionId: string, ev: string, data: unknown) {
+  const buf = chatSpeakBufs.get(sessionId);
+  if (buf === undefined) return;
   const d = (data ?? {}) as { text?: string; message?: string };
-  if (ev === "token" && typeof d.text === "string") chatSpeakBuf += d.text;
+  if (ev === "token" && typeof d.text === "string") chatSpeakBufs.set(sessionId, buf + d.text);
   else if (ev === "error") {
-    chatSpeakActive = false;
-    setPresence("idle");
+    chatSpeakEnd(sessionId);
     sayOut(String(d.message ?? "olmadı abi, bak"));
   } else if (ev === "no_model") {
-    chatSpeakActive = false;
-    setPresence("idle");
+    chatSpeakEnd(sessionId);
     sayOut("Model yok");
   } else if (ev === "done") {
-    chatSpeakActive = false;
-    setPresence("idle");
-    const text = chatSpeakBuf.trim();
+    chatSpeakEnd(sessionId);
+    const text = buf.trim();
     if (text) sayOut(text);
   }
 }
@@ -149,6 +151,16 @@ function expiredMessage(base: string, stepNo: number | null): string {
   return stepNo ? `${stepNo}. adımda durdum abi: ${base}` : base;
 }
 
+function publishSessionStep(session: string | null, msg: string, kind: string) {
+  if (session && sessions.get(session)) {
+    const id = sessions.addMessage(session, "step", msg, { kind });
+    broadcast("step", { session, id, text: msg, kind, at: Date.now() });
+    sessions.touch(session, true);
+    sessions.changed();
+  }
+  sayOut(msg);
+}
+
 /** press_element: Guide ile bul/işaretle → onay sorusu → AT-SPI DoAction → doğrula. */
 const pressService = new PressService({
   lookup: (query) => lookupGuide(query),
@@ -156,14 +168,7 @@ const pressService = new PressService({
   press: (query, target) => pressAtspiNode(query, { target }),
   onExpire: (info) => {
     const stepNo = taskService?.confirmationExpired(info.session, "press") ?? null;
-    const msg = expiredMessage("Onay süresi doldu, basmadım abi.", stepNo);
-    if (info.session && sessions.get(info.session)) {
-      const id = sessions.addMessage(info.session, "step", msg, { kind: "deny" });
-      broadcast("step", { session: info.session, id, text: msg, kind: "deny", at: Date.now() });
-      sessions.touch(info.session, true);
-      sessions.changed();
-    }
-    sayOut(msg);
+    publishSessionStep(info.session, expiredMessage("Onay süresi doldu, basmadım abi.", stepNo), "deny");
   },
 });
 
@@ -174,14 +179,7 @@ const typeService = new TypeService({
   write: (query, text, target, enter) => typeAtspiNode(query, text, { target, enter }),
   onExpire: (info) => {
     const stepNo = taskService?.confirmationExpired(info.session, "type") ?? null;
-    const msg = expiredMessage("Onay süresi doldu, yazmadım abi.", stepNo);
-    if (info.session && sessions.get(info.session)) {
-      const id = sessions.addMessage(info.session, "step", msg, { kind: "deny" });
-      broadcast("step", { session: info.session, id, text: msg, kind: "deny", at: Date.now() });
-      sessions.touch(info.session, true);
-      sessions.changed();
-    }
-    sayOut(msg);
+    publishSessionStep(info.session, expiredMessage("Onay süresi doldu, yazmadım abi.", stepNo), "deny");
   },
 });
 
@@ -221,27 +219,11 @@ function presentTaskStep(session: string | null, text: string, kind = "info") {
   broadcast("step", ev);
 }
 
-function presentPressReply(r: PressReplyOutcome) {
-  const kind = r.outcome === "approved" ? "action" : "deny";
-  if (r.session && sessions.get(r.session)) {
-    const id = sessions.addMessage(r.session, "step", r.message, { kind });
-    broadcast("step", { session: r.session, id, text: r.message, kind, at: Date.now() });
-    sessions.touch(r.session, true);
-    sessions.changed();
-  }
-  sayOut(r.message);
+function presentConfirmReply(r: PressReplyOutcome | TypeReplyOutcome) {
+  publishSessionStep(r.session, r.message, r.outcome === "approved" ? "action" : "deny");
 }
-
-function presentTypeReply(r: TypeReplyOutcome) {
-  const kind = r.outcome === "approved" ? "action" : "deny";
-  if (r.session && sessions.get(r.session)) {
-    const id = sessions.addMessage(r.session, "step", r.message, { kind });
-    broadcast("step", { session: r.session, id, text: r.message, kind, at: Date.now() });
-    sessions.touch(r.session, true);
-    sessions.changed();
-  }
-  sayOut(r.message);
-}
+const presentPressReply = (r: PressReplyOutcome) => presentConfirmReply(r);
+const presentTypeReply = (r: TypeReplyOutcome) => presentConfirmReply(r);
 
 const deps = {
   sessions,
@@ -336,18 +318,19 @@ async function runInBackground(sessionId: string, text: string, origin: "voice" 
   const ctrl = new AbortController();
   sessions.running.set(sessionId, ctrl);
   sessions.changed();
-  chatSpeakStart();
+  chatSpeakStart(sessionId);
   try {
     await runChat(
       deps,
       { session: sessionId, text, origin },
       (ev, data) => {
         broadcast(`chat:${ev}`, { session: sessionId, ...(data as object) });
-        chatSpeakEvent(ev, data);
+        chatSpeakEvent(sessionId, ev, data);
       },
       ctrl.signal,
     );
   } finally {
+    chatSpeakEnd(sessionId);
     if (sessions.running.get(sessionId) === ctrl) sessions.running.delete(sessionId);
     await sessions.snapshot(sessionId).catch(() => {});
     sessions.changed();
@@ -369,86 +352,7 @@ const scheduler = new Scheduler(
   broadcast,
 );
 
-const json = (data: unknown, status = 200) =>
-  new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
-const bad = (message: string, status = 400) => json({ error: message }, status);
-
-async function body<T = any>(req: Request): Promise<T> {
-  try {
-    return (await req.json()) as T;
-  } catch {
-    return {} as T;
-  }
-}
-
-/**
- * SSE yanıtı. persistent=false ise run() bitince akış kapanır (/chat/stream).
- * İstemci bağlantıyı keserse (Durdur / sekme kapandı) onClose çağrılır → AbortController.abort().
- */
-function sse(
-  run: (emit: (ev: string, data: unknown) => void) => Promise<void> | void,
-  opts: { persistent?: boolean; onClose?: () => void } = {},
-) {
-  const enc = new TextEncoder();
-  let closed = false;
-  let ping: ReturnType<typeof setInterval> | undefined;
-  const close = (ctrl?: ReadableStreamDefaultController<Uint8Array>) => {
-    if (closed) return;
-    closed = true;
-    if (ping) clearInterval(ping);
-    opts.onClose?.();
-    try { ctrl?.close(); } catch {}
-  };
-  const stream = new ReadableStream<Uint8Array>({
-    start(ctrl) {
-      const emit = (ev: string, data: unknown) => {
-        if (closed) return;
-        try {
-          ctrl.enqueue(enc.encode(`event: ${ev}\ndata: ${JSON.stringify(data)}\n\n`));
-        } catch {
-          close();
-        }
-      };
-      ping = setInterval(() => emit("ping", {}), 15_000);
-      emit("open", {});
-      void (async () => {
-        try {
-          await run(emit);
-        } catch (e) {
-          emit("error", { message: (e as Error).message });
-          emit("done", { reason: "error" });
-        }
-        if (!opts.persistent) close(ctrl);
-      })();
-    },
-    cancel() {
-      close();
-    },
-  });
-  return new Response(stream, {
-    headers: { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-store", "x-accel-buffering": "no" },
-  });
-}
-
-/* ---------- güvenlik: köken / host kontrolü (DNS rebinding + CSRF) ---------- */
-function guard(req: Request): Response | null {
-  const host = req.headers.get("host") ?? "";
-  if (!ALLOWED_HOSTS.has(host)) return bad("Yerel olmayan host reddedildi", 403);
-  const origin = req.headers.get("origin");
-  if (origin && !ALLOWED_ORIGINS.has(origin)) return bad("Köken reddedildi", 403);
-  return null;
-}
-
-/** Gövdeli istekler JSON olmalı (basit cross-origin form POST'u engellenir). Auth'tan sonra çağrılır. */
-function guardBody(req: Request): Response | null {
-  if (!["GET", "HEAD", "OPTIONS", "DELETE"].includes(req.method)) {
-    const ct = req.headers.get("content-type") ?? "";
-    // Tek istisna: ses kaydı ham ikili gelir.
-    const isVoice = new URL(req.url).pathname === "/voice/transcribe" && ct === "application/octet-stream";
-    if (!ct.includes("application/json") && !isVoice) return bad("Content-Type application/json olmalı", 415);
-  }
-  return null;
-}
+/* ---------- HTTP/SSE/guard yardımcıları ./http.ts'te ---------- */
 
 /* ---------- kimlik doğrulama: Authorization: Bearer <token> (tek istisna GET /health) ---------- */
 const yetkiYok = () =>
@@ -880,7 +784,7 @@ on("POST", "/chat/stream", async (req) => {
   const ctrl = new AbortController();
   sessions.running.set(b.session, ctrl);
   sessions.changed();
-  chatSpeakStart();
+  chatSpeakStart(b.session);
   return sse(
     async (emit) => {
       try {
@@ -890,11 +794,12 @@ on("POST", "/chat/stream", async (req) => {
           { session: b.session, text: b.text, capture: !!b.capture, origin, reasoning: b.reasoning },
           (ev, data) => {
             emit(ev, data);
-            chatSpeakEvent(ev, data);
+            chatSpeakEvent(b.session, ev, data);
           },
           ctrl.signal,
         );
       } finally {
+        chatSpeakEnd(b.session);
         if (sessions.running.get(b.session) === ctrl) sessions.running.delete(b.session);
         // Her durumda (bitti / Durdur / model yok / hata) session.json + diff.patch diske yazılır
         await sessions.snapshot(b.session).catch((e) => console.error(`[daemon] snapshot: ${(e as Error).message}`));
@@ -1243,7 +1148,13 @@ const CSP = [
 ].join("; ");
 
 function serveStatic(pathname: string): Response {
-  const rel = normalize(decodeURIComponent(pathname)).replace(/^(\.\.(\/|$))+/, "");
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(pathname);
+  } catch {
+    return bad("Geçersiz URL", 400);
+  }
+  const rel = normalize(decoded).replace(/^(\.\.(\/|$))+/, "");
   let file = join(UI_DIST, rel === "/" ? "index.html" : rel);
   if (!file.startsWith(UI_DIST + "/") || !existsSync(file) || file.endsWith("/")) file = join(UI_DIST, "index.html");
   if (!existsSync(file)) return new Response("UI derlenmedi: bun run build:ui", { status: 503 });
@@ -1266,33 +1177,41 @@ export function start(port = PORT) {
     idleTimeout: 0, // SSE akışları uzun sürebilir
     async fetch(req, srv) {
       const url = new URL(req.url);
+      const reqId = resolveRequestId(req);
+      const withReqId = (res: Response) => {
+        try {
+          res.headers.set("x-request-id", reqId);
+        } catch {}
+        return res;
+      };
       const denied = guard(req);
-      if (denied) return denied;
+      if (denied) return withReqId(denied);
       const wsm = url.pathname.match(/^\/terminal\/([^/]+)$/);
       const isWs = !!wsm && req.headers.get("upgrade")?.toLowerCase() === "websocket";
       const isHealth = req.method === "GET" && url.pathname === "/health";
       // Ticket yalnızca SSE (/events) ve WebSocket yükseltmesinde kabul edilir; diğer uçlar Bearer ister.
       const ticketAllowed = (req.method === "GET" && url.pathname === "/events") || isWs;
-      if (!isHealth && !authorized(req, url, ticketAllowed)) return yetkiYok();
+      if (!isHealth && !authorized(req, url, ticketAllowed)) return withReqId(yetkiYok());
       const bodyDenied = guardBody(req);
-      if (bodyDenied) return bodyDenied;
+      if (bodyDenied) return withReqId(bodyDenied);
       if (isWs) {
-        if (!pty.has(wsm[1])) return bad("Terminal yok", 404);
-        return srv.upgrade(req, { data: { term: wsm[1] } }) ? undefined : bad("WS yükseltme başarısız", 400);
+        if (!pty.has(wsm[1])) return withReqId(bad("Terminal yok", 404));
+        return srv.upgrade(req, { data: { term: wsm[1] } }) ? undefined : withReqId(bad("WS yükseltme başarısız", 400));
       }
       for (const [method, re, h] of routes) {
         if (method !== req.method) continue;
         const m = url.pathname.match(re);
         if (!m) continue;
         try {
-          return await h(req, url, m.slice(1).map(decodeURIComponent));
+          return withReqId(await h(req, url, m.slice(1).map(decodeURIComponent)));
         } catch (e) {
-          console.error(`[daemon] ${req.method} ${url.pathname}: ${(e as Error).message}`);
-          return bad("İç hata", 500);
+          if (e instanceof BadJsonError) return withReqId(bad(e.message, 400));
+          console.error(`[daemon] req=${reqId} ${req.method} ${url.pathname}: ${(e as Error).message}`);
+          return withReqId(bad("İç hata", 500));
         }
       }
-      if (req.method === "GET") return serveStatic(url.pathname);
-      return bad("Bulunamadı", 404);
+      if (req.method === "GET") return withReqId(serveStatic(url.pathname));
+      return withReqId(bad("Bulunamadı", 404));
     },
     websocket: {
       maxPayloadLength: 1 << 20,

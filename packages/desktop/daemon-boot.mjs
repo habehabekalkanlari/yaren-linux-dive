@@ -5,7 +5,9 @@ import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-export const DAEMON = "http://127.0.0.1:4096";
+const DAEMON_PORT = Number(process.env.YAREN_PORT || 4096);
+export const DAEMON = `http://127.0.0.1:${DAEMON_PORT}`;
+const DAEMON_WS = `ws://127.0.0.1:${DAEMON_PORT}`;
 const DATA_DIR = process.env.YAREN_DATA_DIR || join(homedir(), ".local/share/yaren-linux-dive");
 export const TOKEN_PATH = join(DATA_DIR, "token");
 
@@ -80,7 +82,7 @@ export function lockNetwork() {
     const ok =
       u === DAEMON ||
       u.startsWith(`${DAEMON}/`) ||
-      u.startsWith("ws://127.0.0.1:4096/") ||
+      u.startsWith(`${DAEMON_WS}/`) ||
       u.startsWith("devtools://") ||
       u.startsWith("data:") ||
       u.startsWith("blob:");
@@ -92,7 +94,7 @@ export function lockNetwork() {
   ses.webRequest.onBeforeSendHeaders((details, cb) => {
     try {
       const u = details.url;
-      const ours = u === DAEMON || u.startsWith(`${DAEMON}/`) || u.startsWith("ws://127.0.0.1:4096/");
+      const ours = u === DAEMON || u.startsWith(`${DAEMON}/`) || u.startsWith(`${DAEMON_WS}/`);
       const t = ours ? readToken() : "";
       if (t) {
         const headers = { ...details.requestHeaders };

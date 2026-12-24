@@ -1,6 +1,9 @@
-import { appendFileSync, chmodSync, existsSync, readFileSync, statSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, renameSync, statSync } from "node:fs";
+import { dirname } from "node:path";
 import { AUDIT_PATH } from "./config";
 import { redact } from "./redact";
+
+const AUDIT_MAX_BYTES = 5_000_000;
 
 export type AuditEntry = {
   model: string | null;
@@ -24,8 +27,14 @@ export function audit(entry: AuditEntry) {
     mod: entry.mode ?? null,
     oturum: entry.session ?? null,
   };
+  mkdirSync(dirname(AUDIT_PATH), { recursive: true, mode: 0o700 });
+  if (existsSync(AUDIT_PATH)) {
+    try {
+      if (statSync(AUDIT_PATH).size > AUDIT_MAX_BYTES) renameSync(AUDIT_PATH, `${AUDIT_PATH}.1`);
+    } catch {}
+  }
   const fresh = !existsSync(AUDIT_PATH);
-  appendFileSync(AUDIT_PATH, JSON.stringify(line) + "\n", { encoding: "utf8" });
+  appendFileSync(AUDIT_PATH, JSON.stringify(line) + "\n", { encoding: "utf8", mode: 0o600 });
   if (fresh) chmodSync(AUDIT_PATH, 0o600);
 }
 

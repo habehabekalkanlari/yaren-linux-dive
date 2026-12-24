@@ -42,6 +42,18 @@ packages/
 ├── daemon/     # Bun/TS backend (agent loop, actions, web.ts, sandbox, MCP, voice)
 ├── ui/         # React + Vite web interface
 ├── desktop/    # Electron desktop shell
-└── tts/        # Speech / language utilities
-  yerleşim cezaları ada `1e9`, diğer kutu `1000+alan`.
- (Model baglantisi: kullanici nasil isterse oyle - Ollama / LM Studio / llama-server / Ozel OpenAI-uyumlu)
+└── tts/        # Speech / language utilities (TR Piper + EN Chotu)
+```
+
+---
+
+## Development
+
+```bash
+bun install
+bun run doctor       # Check local environment & dependencies (read-only)
+bun run dev          # Build UI and launch desktop shell + daemon
+bun run daemon       # Run daemon standalone on 127.0.0.1:4096
+bun run typecheck    # TypeScript check for daemon and UI
+bun run test         # Run unit & integration test suite (isolated temp data dir)
+```

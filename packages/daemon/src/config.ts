@@ -22,7 +22,10 @@ export const HELPERS_DIR = process.env.YAREN_HELPERS_DIR || join(import.meta.dir
 export const YDOTOOL_BIN = process.env.YAREN_YDOTOOL_BIN || "ydotool";
 export const HOME_DIR = HOME;
 
-for (const d of [DATA_DIR, SKILLS_DIR]) mkdirSync(d, { recursive: true, mode: 0o700 });
+/** Veri ve beceri dizinlerini gerektiğinde oluşturur (import anında yan etki yok). */
+export function ensureDataDirs() {
+  for (const d of [DATA_DIR, SKILLS_DIR]) mkdirSync(d, { recursive: true, mode: 0o700 });
+}
 
 /**
  * Yerel model sağlayıcıları (sabit adresler). Fallback YOK: kullanıcı Ayarlar > Model'de

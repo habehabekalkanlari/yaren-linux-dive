@@ -23,6 +23,26 @@ export function registerSecret(s: string | null | undefined) {
   if (s && s.length >= 6) known.add(s);
 }
 
+/** Gizli bilgi varlığı kontrolü için tek kaynak desenleri (memory.ts ve diğer reddetme kontrolleri). */
+export const SECRET_DETECT_PATTERNS: RegExp[] = [
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
+  /\bsk-(?:proj-|ant-)?[A-Za-z0-9_-]{6,}/,
+  /\bgh[pousr]_[A-Za-z0-9]{6,}/,
+  /\bgithub_pat_[A-Za-z0-9_]{16,}/,
+  /\bglpat-[A-Za-z0-9_-]{12,}/,
+  /\bxox[abprs]-[A-Za-z0-9-]{10,}/,
+  /\bAKIA[0-9A-Z]{16}\b/,
+  /\bAIza[0-9A-Za-z_-]{8,}/,
+  /\bhf_[A-Za-z0-9]{16,}/,
+  /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{6,}/,
+];
+
+export function containsSecret(text: string): boolean {
+  const s = String(text ?? "");
+  for (const k of known) if (s.includes(k)) return true;
+  return SECRET_DETECT_PATTERNS.some((re) => re.test(s));
+}
+
 export function redact(text: string): string {
   if (!text) return text;
   let out = text;

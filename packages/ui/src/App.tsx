@@ -8,6 +8,7 @@ import { Island } from "./components/Island";
 import { Sidebar } from "./components/Sidebar";
 import { TopBar } from "./components/TopBar";
 import { Settings } from "./components/Settings";
+import { ErrorBoundary } from "./components/ErrorBoundary";
 import { TRANSITION_TIMEOUT_MS, transitionWatchdog } from "./transitions";
 
 /**
@@ -18,8 +19,18 @@ import { TRANSITION_TIMEOUT_MS, transitionWatchdog } from "./transitions";
  */
 export function App() {
   const mode = new URLSearchParams(location.search).get("mode");
-  if (mode === "island") return <Island />;
-  return <Workspace hudWindow={mode === "hud"} />;
+  if (mode === "island") {
+    return (
+      <ErrorBoundary name="Ada">
+        <Island />
+      </ErrorBoundary>
+    );
+  }
+  return (
+    <ErrorBoundary name={mode === "hud" ? "HUD" : "Workspace"}>
+      <Workspace hudWindow={mode === "hud"} />
+    </ErrorBoundary>
+  );
 }
 
 function Workspace({ hudWindow }: { hudWindow: boolean }) {

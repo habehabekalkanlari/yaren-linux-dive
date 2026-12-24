@@ -10,7 +10,9 @@ Environment=YAREN_UI_DIST=/usr/lib/yaren-linux-dive/packages/ui/dist
 Restart=on-failure
 MemoryHigh=300M
 MemoryMax=600M
-# Ağ: sadece loopback
+# Ağ: varsayılan katı çevrimdışı (sadece loopback).
+# Not: Bu ayarlar açıkken `weather`, `web_search` ve özel uzak OpenAI-uyumlu sağlayıcılar engellenir.
+# Bunları kullanmak istiyorsanız aşağıdaki iki satırı yorumlayın (systemctl --user edit yaren-daemon).
 IPAddressDeny=any
 IPAddressAllow=localhost
 NoNewPrivileges=yes

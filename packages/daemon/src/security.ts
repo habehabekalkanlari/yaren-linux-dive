@@ -16,7 +16,7 @@ export const MODE_LABEL: Record<Mode, string> = {
   accept_all: "Hepsini kabul et",
 };
 
-export type ActionKind = "click" | "type" | "exec" | "file_write" | "mcp" | "mouse_move";
+export type ActionKind = "click" | "type" | "exec" | "file_write" | "mcp" | "mouse_move" | "info";
 
 /** Varsayılan DENY — hiçbir mod bunları açamaz. Veri dizini (API anahtarı .env, dive.db) dahil. */
 const DENY_DIRS = [...[".config", ".ssh", ".gnupg"].map((d) => join(HOME_DIR, d)), DATA_DIR];

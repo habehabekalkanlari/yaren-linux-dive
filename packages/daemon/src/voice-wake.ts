@@ -1,6 +1,6 @@
 /**
  * Wake dinleyici: "hey" deyince uyandırır.
- * Akış: parec (varsayılan kaynak, EasyEffects) → wake_worker.py (openWakeWord, hey.onnx)
+ * Akış: pw-record (varsayılan PipeWire kaynağı; isteğe bağlı YAREN_WAKE_MIC_TARGET) → wake_worker.py (openWakeWord, hey.onnx)
  * Ses bu makineden çıkmaz. Kapatmak: YAREN_WAKE=0, eşik: YAREN_WAKE_THRESHOLD.
  */
 import { existsSync } from "node:fs";
@@ -28,7 +28,9 @@ export function startWake(onWake: (score: number) => void): void {
   const run = async () => {
     while (!stopped && gen === generation) {
       try {
-        const mic = Bun.spawn(["pw-record", "--target", "alsa_input.pci-0000_00_1f.3.analog-stereo", "--rate", "16000", "--channels", "1", "--format", "s16", "--raw", "-"], {
+        const target = process.env.YAREN_WAKE_MIC_TARGET?.trim();
+        const micArgs = ["pw-record", ...(target ? ["--target", target] : []), "--rate", "16000", "--channels", "1", "--format", "s16", "--raw", "-"];
+        const mic = Bun.spawn(micArgs, {
           stdout: "pipe", stderr: "ignore",
         });
         curMic = mic;

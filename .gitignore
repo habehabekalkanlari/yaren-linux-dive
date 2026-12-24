@@ -19,3 +19,5 @@ packages/daemon/src/voice/model/
 *.onnx.json
 __pycache__/
 *.pyc
+.venv/
+.freebuff/

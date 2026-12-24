@@ -6,13 +6,16 @@ pkgver=0.1.0
 pkgrel=1
 pkgdesc="Yerel, offline-first Linux masaüstü AI ajanı (Wayland/KDE)"
 arch=('x86_64')
-url="file:///home/emrah/Desktop/freefall/yaren-linux-dive"
+url="https://github.com/emrah/yaren-linux-dive"
 license=('MIT')
 # electron: sistem Electron'u (paket içine Chromium gömülmez → disk/RAM tasarrufu)
 depends=('bun' 'electron' 'git' 'zsh' 'bubblewrap' 'ydotool' 'python-gobject'
          'xdg-desktop-portal' 'xdg-desktop-portal-kde' 'ffmpeg')
 optdepends=('spectacle: portal yoksa ekran görüntüsü yedeği'
             'grim: wlroots ekran görüntüsü yedeği'
+            'wl-clipboard: context-sniffer seçili metin okuma (wl-paste)'
+            'libkscreen: kscreen-doctor ile otomatik ekran geometrisi'
+            'piper-tts: Türkçe çevrimdışı TTS'
             'ollama: yerel model (127.0.0.1:11434)'
             'llama.cpp: llama-server yedeği (127.0.0.1:8080)')
 makedepends=()
@@ -34,6 +37,13 @@ package() {
   local dest="$pkgdir/usr/lib/$pkgname"
   install -dm755 "$dest"
   cp -r package.json bun.lock packages "$dest/"
+  # Chotu EN TTS için onnxruntime-node (varsa) ve doğrudan bağımlılıklarını koru
+  if [ -d node_modules/onnxruntime-node ]; then
+    install -dm755 "$dest/node_modules"
+    for dep in onnxruntime-node onnxruntime-common adm-zip global-agent; do
+      [ -d "node_modules/$dep" ] && cp -r "node_modules/$dep" "$dest/node_modules/"
+    done
+  fi
   # geliştirme artıkları ve paket içi electron/node_modules gerekmez: daemon bağımlılıksız, UI derlenmiş
   rm -rf "$dest"/packages/*/node_modules "$dest/packages/ui/src" "$dest/packages/ui/node_modules" "$dest/packages/daemon/test"
 

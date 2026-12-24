@@ -13,6 +13,7 @@ import { listSkills } from "./composer";
 import { DATA_DIR, HOST, PORT, ensureDataDirs } from "./config";
 import { createServeStatic } from "./static-ui";
 import { createEventsHub } from "./events-hub";
+import { createChatSpeak } from "./chat-speak";
 import { BadJsonError, bad, body, guard, guardBody, json, resolveRequestId, sse } from "./http";
 import { openDb, setSetting } from "./db";
 import { createSettings } from "./settings-store";
@@ -123,33 +124,8 @@ function onWake(): void {
 }
 startWake(onWake);
 
-/** Sohbet cevabı: token'ları oturum bazlı biriktir; bitince/hatada Piper ile oku + ada durumunu güncelle. */
-const chatSpeakBufs = new Map<string, string>();
-function chatSpeakStart(sessionId: string) {
-  chatSpeakBufs.set(sessionId, "");
-  setPresence("voice");
-}
-function chatSpeakEnd(sessionId: string) {
-  chatSpeakBufs.delete(sessionId);
-  if (chatSpeakBufs.size === 0) setPresence("idle");
-}
-function chatSpeakEvent(sessionId: string, ev: string, data: unknown) {
-  const buf = chatSpeakBufs.get(sessionId);
-  if (buf === undefined) return;
-  const d = (data ?? {}) as { text?: string; message?: string };
-  if (ev === "token" && typeof d.text === "string") chatSpeakBufs.set(sessionId, buf + d.text);
-  else if (ev === "error") {
-    chatSpeakEnd(sessionId);
-    sayOut(String(d.message ?? "olmadı abi, bak"));
-  } else if (ev === "no_model") {
-    chatSpeakEnd(sessionId);
-    sayOut("Model yok");
-  } else if (ev === "done") {
-    chatSpeakEnd(sessionId);
-    const text = buf.trim();
-    if (text) sayOut(text);
-  }
-}
+/* ---------- sohbet cevabı seslendirme tamponu (chat-speak.ts) ---------- */
+const chatSpeak = createChatSpeak({ setPresence, sayOut });
 const sec = new Security(db, broadcast);
 const sessions = new Sessions(db, broadcast);
 const proposals = new Proposals(db, broadcast);
@@ -331,19 +307,19 @@ async function runInBackground(sessionId: string, text: string, origin: "voice" 
   const ctrl = new AbortController();
   sessions.running.set(sessionId, ctrl);
   sessions.changed();
-  chatSpeakStart(sessionId);
+  chatSpeak.start(sessionId);
   try {
     await runChat(
       deps,
       { session: sessionId, text, origin },
       (ev, data) => {
         broadcast(`chat:${ev}`, { session: sessionId, ...(data as object) });
-        chatSpeakEvent(sessionId, ev, data);
+        chatSpeak.event(sessionId, ev, data);
       },
       ctrl.signal,
     );
   } finally {
-    chatSpeakEnd(sessionId);
+    chatSpeak.end(sessionId);
     if (sessions.running.get(sessionId) === ctrl) sessions.running.delete(sessionId);
     await sessions.snapshot(sessionId).catch(() => {});
     sessions.changed();
@@ -480,7 +456,7 @@ registerPresenceRoutes(on, { presenceMode: () => presenceMode, runGuideFlow, bro
 registerTtsRoutes(on, { ttsStatus, speakTts, cancelTts, json, bad, body });
 
 /* ---- sohbet ---- */
-registerChatRoutes(on, { sessions, chatDeps: deps, runChat, sse, chatSpeakStart, chatSpeakEvent, chatSpeakEnd, json, bad, body });
+registerChatRoutes(on, { sessions, chatDeps: deps, runChat, sse, chatSpeakStart: chatSpeak.start, chatSpeakEvent: chatSpeak.event, chatSpeakEnd: chatSpeak.end, json, bad, body });
 
 registerDesktopRoutes(on, {
   captureScreen,

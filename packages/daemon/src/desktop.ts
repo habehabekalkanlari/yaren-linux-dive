@@ -87,7 +87,7 @@ export async function readScreenGeometry(): Promise<ScreenGeometry> {
         const g = parseKscreenGeometry(r.stdout);
         if (g) return geoOf(g.width, g.height, true, "kscreen-doctor");
       }
-    } catch {}
+    } catch { /* kscreen-doctor yoksa/başarısızsa fallback geometri kullanılır */ }
   }
   return geoOf(FALLBACK_SCREEN.width, FALLBACK_SCREEN.height, false, "fallback");
 }
@@ -213,7 +213,7 @@ export async function captureScreen(opts: { maxEdge?: number; order?: string[] }
       tried.push(`${backend}: ${(e as Error).message}`);
     } finally {
       // Portal ~/Pictures'a yazar; iz bırakmayız.
-      for (const p of [src, tmpPng]) if (p && existsSync(p)) try { unlinkSync(p); } catch {}
+      for (const p of [src, tmpPng]) if (p && existsSync(p)) try { unlinkSync(p); } catch { /* geçici dosya zaten silinmiş olabilir */ }
     }
   }
   return { ok: false, error: "Ekran görüntüsü alınamadı", tried };
@@ -251,7 +251,7 @@ async function decodeCaptureToRaw(cap: Capture): Promise<RawFrame | null> {
   } catch {
     return null;
   } finally {
-    for (const p of [src, rawPath]) if (existsSync(p)) try { unlinkSync(p); } catch {}
+    for (const p of [src, rawPath]) if (existsSync(p)) try { unlinkSync(p); } catch { /* geçici dosya zaten silinmiş olabilir */ }
   }
 }
 
@@ -280,7 +280,7 @@ async function cropCapture(cap: Capture, rect: Rect): Promise<Capture | null> {
   } catch {
     return null;
   } finally {
-    for (const p of [src, dst]) if (existsSync(p)) try { unlinkSync(p); } catch {}
+    for (const p of [src, dst]) if (existsSync(p)) try { unlinkSync(p); } catch { /* geçici dosya zaten silinmiş olabilir */ }
   }
 }
 
@@ -516,7 +516,7 @@ function ensureCursorJournal(): Promise<void> {
             }
           }
         }
-      } catch {}
+      } catch { /* journalctl aboneliği kapanınca akış biter */ }
     })();
     await Bun.sleep(150); // abonelik otursun (ilk satır kaçmasın)
   })();
@@ -587,7 +587,7 @@ export async function readCursorPosition(): Promise<CursorPos> {
     ).catch(() => {});
     try {
       unlinkSync(file);
-    } catch {}
+    } catch { /* geçici betik dosyası zaten silinmiş olabilir */ }
   }
 }
 
@@ -722,7 +722,7 @@ export async function activeWindow(): Promise<ActiveWindow> {
     try {
       const w = JSON.parse(fake);
       return { ok: true, title: String(w.title ?? ""), app: String(w.app ?? ""), pid: Number(w.pid ?? 0), source: "fake" };
-    } catch {}
+    } catch { /* test kancası geçersizse gerçek pencere okumaya düşülür */ }
   }
   if (awCache && Date.now() - awCache.at < 1500) return awCache.v;
   const raw = await readActiveWindow();
@@ -780,7 +780,7 @@ async function readActiveWindow(): Promise<ActiveWindow> {
     return fail((e as Error).message);
   } finally {
     await run(["gdbus", "call", ...dest, "--object-path", "/Scripting", "--method", "org.kde.kwin.Scripting.unloadScript", name], { timeoutMs: 2000 }).catch(() => {});
-    try { unlinkSync(file); } catch {}
+    try { unlinkSync(file); } catch { /* geçici betik dosyası zaten silinmiş olabilir */ }
   }
 }
 
@@ -795,7 +795,7 @@ export async function screenScale(): Promise<number> {
       const outs = JSON.parse(r.stdout).outputs as { enabled: boolean; scale: number; priority?: number }[];
       const o = outs.filter((x) => x.enabled).sort((a, b) => (a.priority ?? 9) - (b.priority ?? 9))[0];
       if (o?.scale) v = o.scale;
-    } catch {}
+    } catch { /* ölçek okunamazsa varsayılan 1 kullanılır */ }
   }
   scaleCache = { v, at: Date.now() };
   return v;

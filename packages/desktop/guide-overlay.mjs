@@ -55,7 +55,7 @@ export class GuideOverlay {
     win.setIgnoreMouseEvents(true, { forward: true });
     try {
       win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
-    } catch {}
+    } catch { /* pencere yöneticisi desteklemiyorsa atlanır */ }
     win.webContents.on("will-navigate", (e) => e.preventDefault());
     win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
     win.webContents.on("did-fail-load", (_e, code, desc) => this.onLog(`yüklenemedi: ${code} ${desc}`));
@@ -81,7 +81,7 @@ export class GuideOverlay {
     if (!this.escRegistered) return;
     try {
       globalShortcut.unregister("Escape");
-    } catch {}
+    } catch { /* kısayol zaten kayıtlı değilse atlanır */ }
     this.escRegistered = false;
   }
 
@@ -109,10 +109,10 @@ export class GuideOverlay {
     // Pencereyi hedefin bulunduğu ekrana yay (X11'de setBounds; Wayland'da fullscreen compositor'a bırakılır).
     try {
       win.setBounds({ x: db.x, y: db.y, width: db.width, height: db.height });
-    } catch {}
+    } catch { /* Wayland'da compositor yönetir */ }
     try {
       win.setFullScreen(true);
-    } catch {}
+    } catch { /* Wayland'da compositor yönetir */ }
     const local = guideOverlayLocalRect(target, db);
     win.loadURL(buildGuideOverlayDataUrl(target, local, { width: db.width, height: db.height }));
 
@@ -137,10 +137,10 @@ export class GuideOverlay {
     if (this.win && !this.win.isDestroyed()) {
       try {
         if (this.win.isFullScreen()) this.win.setFullScreen(false);
-      } catch {}
+      } catch { /* pencere kapatılmış olabilir */ }
       try {
         this.win.hide();
-      } catch {}
+      } catch { /* pencere kapatılmış olabilir */ }
     }
     if (reason === "esc") this.onLog("Esc ile kapatıldı");
   }

@@ -28,7 +28,7 @@ if (!g.__yarenAuthFetch) {
           else init = { ...(init ?? {}), headers };
         }
       }
-    } catch {}
+    } catch { /* token yoksa başlık eklenmez */ }
     return rawFetch(input, init);
   }) as typeof fetch;
 }
@@ -66,7 +66,7 @@ export async function startDaemon(opts: { port: number; providerPorts: [number, 
     if (!token && existsSync(tokenFile)) {
       try {
         token = readFileSync(tokenFile, "utf8").trim();
-      } catch {}
+      } catch { /* token dosyası henüz yazılmamış olabilir */ }
       if (token) tokensByOrigin.set(origin, token);
     }
     // Tokenlı istek başarılıysa bu, aradığımız veri dizinindeki daemon'dur (başka daemon 401 döner).
@@ -74,7 +74,7 @@ export async function startDaemon(opts: { port: number; providerPorts: [number, 
       try {
         const r = await fetch(`${base}/sessions`, { headers: { authorization: `Bearer ${token}` } });
         if (r.ok) ready = true;
-      } catch {}
+      } catch { /* daemon henüz hazır değil */ }
     }
     if (!ready) await Bun.sleep(100);
   }

@@ -87,8 +87,8 @@ export function killTerminal(id: string) {
   if (!t) return;
   for (const l of [...t.listeners]) l(null); // bağlı WebSocket'ler temiz kapansın (1000)
   t.listeners.clear();
-  try { t.proc.kill(); } catch {}
-  try { t.terminal.close(); } catch {}
+  try { t.proc.kill(); } catch { /* süreç zaten kapanmış olabilir */ }
+  try { t.terminal.close(); } catch { /* terminal zaten kapanmış olabilir */ }
   terms.delete(id);
 }
 

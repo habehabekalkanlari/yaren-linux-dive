@@ -13,7 +13,7 @@ const OFF = { ...ydo.env, YAREN_SCHEDULER: "0" };
 /** Verilen cwd'de yaşayan bir süreç başlat (pencere sürecini taklit eder). */
 function spawnIn(cwd: string) {
   const proc = Bun.spawn(["/bin/sleep", "60"], { cwd, stdout: "ignore", stderr: "ignore" });
-  return { pid: proc.pid, kill: () => { try { proc.kill(); } catch {} } };
+  return { pid: proc.pid, kill: () => { try { proc.kill(); } catch { /* süreç zaten kapanmış olabilir */ } } };
 }
 
 describe("Görev 1 — context-sniffer: /proc cwd + git + seçim", () => {
@@ -32,7 +32,7 @@ describe("Görev 1 — context-sniffer: /proc cwd + git + seçim", () => {
       expect(cwdOfPid(999999)).toBe("");
     } finally {
       proj.kill();
-      try { sh.kill(); } catch {}
+      try { sh.kill(); } catch { /* süreç zaten kapanmış olabilir */ }
     }
   });
 
@@ -97,7 +97,7 @@ describe("Görev 1 — canlı masaüstü: pencere (KWin watcher) + <30ms sıcak 
     expect(typeof p.selectedText).toBe("string");
     expect(typeof p.timestamp).toBe("number");
     let direct = "";
-    try { direct = readlinkSync(`/proc/${p.pid}/cwd`); } catch {}
+    try { direct = readlinkSync(`/proc/${p.pid}/cwd`); } catch { /* /proc erişilemezse direct boş kalır */ }
     expect(p.cwd).toBe(direct);
 
     // sıcak yol: watcher + git önbelleği hazır; 6 çağrının ortalaması
@@ -142,7 +142,7 @@ describe("Görev 1 — pencere okunamazsa uydurma yok; bağlam LLM'e enjekte edi
       expect(typeof p.cwd).toBe("string");
       if (p.pid > 0) {
         let direct = "";
-        try { direct = readlinkSync(`/proc/${p.pid}/cwd`); } catch {}
+        try { direct = readlinkSync(`/proc/${p.pid}/cwd`); } catch { /* /proc erişilemezse direct boş kalır */ }
         expect(p.cwd).toBe(direct);
       }
 

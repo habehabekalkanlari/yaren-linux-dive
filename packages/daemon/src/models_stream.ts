@@ -22,7 +22,7 @@ async function* lines(body: ReadableStream<Uint8Array>, signal: AbortSignal): As
     if (buf.trim() && !signal.aborted) yield buf.trim();
   } finally {
     signal.removeEventListener("abort", onAbort);
-    try { reader.releaseLock(); } catch {}
+    try { reader.releaseLock(); } catch { /* kilit zaten bırakılmış olabilir */ }
   }
 }
 

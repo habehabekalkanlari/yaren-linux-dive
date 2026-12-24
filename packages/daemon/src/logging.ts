@@ -27,7 +27,7 @@ export function rotateIfNeeded(path: string, maxBytes: number = MAX_BYTES): bool
       renameSync(path, `${path}.1`);
       return true;
     }
-  } catch {}
+  } catch { /* döndürme başarısız olsa da log yazımı devam eder (kendini loglayamaz) */ }
   return false;
 }
 

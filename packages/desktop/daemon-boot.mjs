@@ -102,7 +102,7 @@ export function lockNetwork() {
         headers.Authorization = `Bearer ${t}`;
         return cb({ requestHeaders: headers });
       }
-    } catch {}
+    } catch { /* token okunamazsa istek kimliksiz gider; daemon 401 döner */ }
     cb({ requestHeaders: details.requestHeaders });
   });
   // Sadece mikrofon (sesli komut, kullanıcı mikrofon düğmesine basınca). Kamera/ekran/bildirim/konum kapalı.

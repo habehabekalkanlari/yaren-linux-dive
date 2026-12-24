@@ -142,7 +142,7 @@ function missingDeps(python: string): string[] {
   const roots: string[] = [];
   try {
     for (const d of readdirSync(lib)) if (/^python\d/.test(d)) roots.push(join(lib, d, "site-packages"));
-  } catch {}
+  } catch { /* lib dizini yoksa bağımlılık denetimi atlanır */ }
   if (!roots.length) return [...PY_DEPS];
   return PY_DEPS.filter((m) => !roots.some((r) => existsSync(join(r, m))));
 }
@@ -210,7 +210,7 @@ export function voiceMicCommand(): string[] | null {
     try {
       const a = JSON.parse(override);
       if (Array.isArray(a) && a.length && a.every((x) => typeof x === "string")) return a as string[];
-    } catch {}
+    } catch { /* JSON değilse boşlukla ayrılarak komut kabul edilir */ }
     const parts = override.split(/\s+/).filter(Boolean);
     return parts.length ? parts : null;
   }
@@ -314,7 +314,7 @@ class EarWorkerProc {
     this.dead = true;
     try {
       this.proc.kill();
-    } catch {}
+    } catch { /* süreç zaten kapanmış olabilir */ }
   }
 
   endStdin() {
@@ -325,7 +325,7 @@ class EarWorkerProc {
     try {
       const r = sink.end();
       if (r && typeof (r as Promise<unknown>).then === "function") (r as Promise<unknown>).catch(() => {});
-    } catch {}
+    } catch { /* stdin zaten kapanmış olabilir */ }
   }
 
   private dispatch(e: EarEvent) {
@@ -333,7 +333,7 @@ class EarWorkerProc {
     if (this.listener) {
       try {
         this.listener(e);
-      } catch {}
+      } catch (e) { console.warn(`[ear] dinleyici hatası: ${(e as Error).message}`); }
     } else {
       this.backlog.push(e);
     }
@@ -367,7 +367,7 @@ class EarWorkerProc {
           }
         }
       }
-    } catch {}
+    } catch (e) { console.warn(`[ear] worker çıktısı okunamadı: ${(e as Error).message}`); }
     const code = await this.exited;
     const first = this.stderrText
       .split("\n")
@@ -376,7 +376,7 @@ class EarWorkerProc {
     this.dispatch({ ev: "error", message: `Kulak kapandı (çıkış ${code ?? "?"}${first ? `: ${first.slice(0, 200)}` : ""})` });
     try {
       this.onExit?.();
-    } catch {}
+    } catch (e) { console.warn(`[ear] onExit geri çağrısı hata verdi: ${(e as Error).message}`); }
   }
 
   private drainStderr() {
@@ -390,7 +390,7 @@ class EarWorkerProc {
           }
           if (this.stderrText.length < 4000) this.stderrText += text.slice(0, 2000);
         }
-      } catch {}
+      } catch { /* stderr akışı kapanınca okuma biter */ }
     })();
   }
 }
@@ -652,7 +652,7 @@ export class EarSession {
     if (this.ended && e.ev !== "error") return;
     try {
       this.onEvent(e);
-    } catch {}
+    } catch (e) { console.warn(`[ear] olay dinleyicisi hata verdi: ${(e as Error).message}`); }
   }
 
   private logClose(reason: string) {
@@ -698,7 +698,7 @@ export class EarSession {
     if (m) {
       try {
         m.kill();
-      } catch {}
+      } catch { /* mikrofon süreci zaten kapanmış olabilir */ }
     }
   }
 
@@ -844,7 +844,7 @@ export class EarSession {
           break;
         }
       }
-    } catch {}
+    } catch { /* mikrofon akışı bitti ya da kesildi; worker'a "ses bitti" bildirilir */ }
     // Mikrofon aktı bitti (kullanıcı bitirdi ya da kaynak kapandı) → worker'a "ses bitti" de
     if (!this.ended) this.wp?.endStdin();
   }

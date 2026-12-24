@@ -281,7 +281,7 @@ export class BriefingService {
     this.started = true;
     try {
       this.runIfNeeded(); // açılışta 1 kez (bugün çalışılmadıysa)
-    } catch {}
+    } catch (e) { console.warn(`[briefing] açılış brifingi çalıştırılamadı: ${(e as Error).message}`); }
     this.scheduleNext();
   }
 
@@ -303,10 +303,10 @@ export class BriefingService {
         this.timer = null;
         try {
           this.runIfNeeded();
-        } catch {}
+        } catch (e) { console.warn(`[briefing] zamanlanmış brifing çalıştırılamadı: ${(e as Error).message}`); }
         this.scheduleNext();
       }, ms);
       (this.timer as unknown as { unref?: () => void }).unref?.();
-    } catch {}
+    } catch (e) { console.warn(`[briefing] sonraki çalıştırma zamanlanamadı: ${(e as Error).message}`); }
   }
 }

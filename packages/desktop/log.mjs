@@ -42,7 +42,7 @@ function prepare(path) {
   try {
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
     if (existsSync(path) && statSync(path).size > MAX_BYTES) renameSync(path, `${path}.1`);
-  } catch {}
+  } catch { /* log dizini hazırlanamazsa uygulama çalışmaya devam eder */ }
 }
 
 function splitScope(fallbackScope, message) {
@@ -67,7 +67,7 @@ export function logLine(level, scope, message, path = LOG_PATH) {
     const parts = splitScope(scope, String(message));
     const one = redact(parts.message).replace(/\r?\n/g, "\\n").slice(0, 4000);
     appendFileSync(path, `${new Date().toISOString()} ${level} [${parts.scope}] ${one}\n`, { encoding: "utf8", mode: 0o600 });
-  } catch {}
+  } catch { /* diske yazılamazsa uygulama çökmez */ }
 }
 
 /** console.log/warn/error'ı tek log dosyasına da yazar; terminal çıktısı korunur. */

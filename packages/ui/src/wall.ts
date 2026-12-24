@@ -80,5 +80,5 @@ export function paintWall(canvas: HTMLCanvasElement, paletteName: PresencePalett
       px[i + 2] += v;
     }
     c.putImageData(img, 0, 0);
-  } catch {}
+  } catch { /* tuval/bağlam yoksa duvar kağıdı efekti atlanır */ }
 }

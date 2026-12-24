@@ -182,7 +182,7 @@ function atspiDoctor(): { ok: boolean; line: string } {
       stdio: ["ignore", "pipe", "ignore"],
     });
     toolkit = /true/i.test(gs);
-  } catch {}
+  } catch { /* gsettings yoksa/okunamazsa erişilebilirlik kapalı varsayılır */ }
   try {
     execFileSync("python3", ["-c", "import gi"], { timeout: 1000, stdio: "ignore" });
   } catch {

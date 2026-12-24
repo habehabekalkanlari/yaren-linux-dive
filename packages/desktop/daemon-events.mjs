@@ -26,13 +26,13 @@ export function watchDaemonEvents(onEvent) {
             let data = {};
             try {
               data = raw ? JSON.parse(raw) : {};
-            } catch {}
+            } catch { /* bozuk olay verisi atlanır */ }
             try {
               onEvent(ev, data);
-            } catch {}
+            } catch (e) { console.warn(`[desktop] olay dinleyicisi hata verdi: ${e?.message ?? e}`); }
           }
         }
-      } catch {}
+      } catch { /* bağlantı koptu; 1.5 sn sonra yeniden bağlanılır */ }
       if (!stopped) await new Promise((r) => setTimeout(r, 1500));
     }
   })();

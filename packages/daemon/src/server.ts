@@ -86,7 +86,7 @@ function sayGuide(text: string) {
   try {
     if (!ttsStatus().ok) return;
     speakTts(text);
-  } catch {}
+  } catch { /* TTS kapalıysa/başarısızsa guide sessiz kalır */ }
 }
 
 /** Ses: Piper TTS (eSpeak yok). Testlerde YAREN_TTS=0 otomatik konuşmayı kapatır. */
@@ -95,7 +95,7 @@ function sayOut(text: string) {
   if (!t || process.env.YAREN_TTS === "0") return;
   try {
     speakTts(t);
-  } catch {}
+  } catch (e) { console.warn(`[tts] seslendirme başarısız: ${(e as Error).message}`); }
 }
 let lastWakeAt = 0;
 function onWake(): void {
@@ -1079,7 +1079,7 @@ on("POST", "/snap/test", async (req) => {
   let b: any = {};
   try {
     b = await body(req);
-  } catch {}
+  } catch (e) { console.warn(`[daemon] req=${resolveRequestId(req)} /snap/test gövdesi okunamadı: ${(e as Error).message}`); }
   const r = await snap.simulate({ silence: b?.silence === true });
   return json(r, r.status === "ignored" ? 409 : r.status === "error" ? 500 : 200);
 });
@@ -1181,7 +1181,7 @@ export function start(port = PORT) {
       const withReqId = (res: Response) => {
         try {
           res.headers.set("x-request-id", reqId);
-        } catch {}
+        } catch (e) { console.warn(`[daemon] req=${reqId} yanıt başlığı yazılamadı: ${(e as Error).message}`); }
         return res;
       };
       const denied = guard(req);
@@ -1258,8 +1258,8 @@ async function shutdown() {
   // Kapanırken worktree'li oturumların diff'ini kaydet (en fazla 3 sn)
   const snaps = sessions.list().filter((s) => s.worktree).slice(0, 20).map((s) => sessions.snapshot(s.id).catch(() => {}));
   await Promise.race([Promise.all(snaps), Bun.sleep(3000)]);
-  try { memory.close(); } catch {}
-  try { db.close(); } catch {}
+  try { memory.close(); } catch { /* kapanışta kapatma hatası çıkışı engellemesin */ }
+  try { db.close(); } catch { /* kapanışta kapatma hatası çıkışı engellemesin */ }
   process.exit(0);
 }
 

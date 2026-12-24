@@ -227,7 +227,7 @@ export class PiperTts {
     if (a) {
       try {
         a.kill();
-      } catch {}
+      } catch { /* süreç zaten kapanmış olabilir */ }
     }
     if (was) this.emit?.("tts:cancel", { reason });
   }
@@ -304,17 +304,17 @@ export class PiperTts {
           stderr: "pipe",
           env: childEnv,
         });
-        this.active = { kill: () => { try { synth.kill("SIGKILL"); } catch {} } };
+        this.active = { kill: () => { try { synth.kill("SIGKILL"); } catch { /* süreç zaten kapanmış olabilir */ } } };
         try {
           synth.stdin.write(sentences[i] + "\n");
           synth.stdin.end();
-        } catch {}
+        } catch { /* piper erken kapandıysa yazma başarısız olabilir */ }
         const code = await synth.exited;
         if (gen !== this.generation) return;
         let size = 0;
         try {
           size = existsSync(out) ? statSync(out).size : 0;
-        } catch {}
+        } catch { /* dosya yoksa boyut 0 kalır */ }
         if (code !== 0 || size < 100) {
           const err = await new Response(synth.stderr as ReadableStream<Uint8Array>).text().catch(() => "");
           this.fail(id, `piper-tts hatası (kod ${code}): ${err.trim().slice(0, 300) || "çıktı yok"}`);
@@ -324,7 +324,7 @@ export class PiperTts {
       // 2) Oynat: tek kuyruk — önceki cümle bitmeden sonraki başlamaz
       this.emit?.("tts:sentence", { id, index: i, total: sentences.length });
       const play = Bun.spawn([player, out], { stdout: "ignore", stderr: "ignore", env: childEnv });
-      this.active = { kill: () => { try { play.kill("SIGKILL"); } catch {} } };
+      this.active = { kill: () => { try { play.kill("SIGKILL"); } catch { /* süreç zaten kapanmış olabilir */ } } };
       await play.exited;
       if (gen !== this.generation) return;
       // 3) Cümle arası 250 ms duraklama (son cümleden sonra bekleme yok)

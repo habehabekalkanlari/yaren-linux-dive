@@ -206,7 +206,7 @@ export class WorkflowStore {
       if (existsSync(tmp)) {
         try {
           unlinkSync(tmp);
-        } catch {}
+        } catch { /* geçici dosya zaten silinmiş olabilir */ }
       }
     }
   }

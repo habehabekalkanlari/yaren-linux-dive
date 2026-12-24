@@ -129,7 +129,7 @@ export class IslandController {
   send(channel, data) {
     try {
       if (this.win && !this.win.isDestroyed()) this.win.webContents.send(channel, data);
-    } catch {}
+    } catch { /* pencere kapatılmışsa mesaj gönderilmez */ }
   }
 
   show() {
@@ -168,7 +168,7 @@ export class IslandController {
     w.setBounds({ x: pos.x, y: pos.y, width: size.width, height: size.height });
     try {
       w.setFocusable(next); // klavye odağı yalnızca composer/settings açıkken
-    } catch {}
+    } catch { /* Wayland'da desteklenmeyebilir */ }
     if (next) {
       w.show();
       w.focus();

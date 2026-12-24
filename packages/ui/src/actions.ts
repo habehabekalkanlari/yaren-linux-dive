@@ -27,7 +27,7 @@ export const actions = {
       bootStop = () => {
         try {
           stop();
-        } catch {}
+        } catch { /* boot zaten durdurulmuş olabilir */ }
         bootStop = null;
       };
     }
@@ -90,7 +90,7 @@ export const actions = {
       const r = await api<{ tasks?: AgentTaskView[] }>("/agent/tasks");
       const t = pickLatestAgentTask(Array.isArray(r.tasks) ? r.tasks : []);
       if (t) set({ agentTask: t });
-    } catch {}
+    } catch { /* durum yenileme hatası sessizce atlanır (sonraki olayda tekrar denenir) */ }
   },
 
   /** FAZ C: "dur" denirse / Durdur'a basılırsa aktif görevi duraklat (async, UI'ı dondurmaz). */

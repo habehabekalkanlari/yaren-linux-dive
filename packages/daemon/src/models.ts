@@ -32,7 +32,7 @@ export async function httpError(r: Response): Promise<string> {
   try {
     const j = JSON.parse(text);
     detail = j?.error?.message ?? j?.error ?? j?.message ?? j?.detail ?? text;
-  } catch {}
+  } catch { /* gövde JSON değilse ham metin kullanılır */ }
   const d = typeof detail === "string" ? detail : JSON.stringify(detail);
   return redact(`HTTP ${r.status}${r.statusText ? " " + r.statusText : ""}${d ? ": " + d : ""}`).slice(0, 400);
 }

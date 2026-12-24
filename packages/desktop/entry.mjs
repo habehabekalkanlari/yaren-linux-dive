@@ -53,7 +53,7 @@ try {
     ],
     { stdio: "ignore", timeout: 1500 },
   );
-} catch {}
+} catch { /* a11y servisi yoksa/başarısızsa devam edilir */ }
 // GPU süreci bu donanımda SIGILL ile çöküyor ve RAM yiyor → varsayılan yazılım çizimi. YAREN_GPU=1 ile aç.
 if (process.env.YAREN_GPU !== "1") app.disableHardwareAcceleration();
 
@@ -115,7 +115,7 @@ function showWorkspace() {
     setTimeout(() => {
       try {
         if (main && !main.isDestroyed() && !main.isVisible()) main.showInactive();
-      } catch {}
+      } catch { /* pencere kapatılmış olabilir */ }
     }, 3000);
   } catch (e) {
     console.error(`[desktop] showWorkspace: ${e?.message ?? e}`);
@@ -167,7 +167,7 @@ app.whenReady().then(async () => {
   try {
     s = await (await daemonFetch("/settings")).json();
     if (s.hotkey) hotkey = s.hotkey;
-  } catch {}
+  } catch { /* ayarlar okunamazsa varsayılan kısayol kullanılır */ }
 
   createMain();
   // HUD penceresi ilk kısayolda tembel oluşturulur (~100MB RAM tasarrufu)
@@ -238,7 +238,7 @@ ipcMain.on("yaren:island-bounds", (e) => {
   try {
     island?.flushRule();
     e.sender.send("yaren:island-bounds", island?.bounds() ?? null);
-  } catch {}
+  } catch (e) { console.error(`[desktop] ada sınırları gönderilemedi: ${e?.message ?? e}`); }
 });
 
 app.on("window-all-closed", () => {}); // tray'de yaşar

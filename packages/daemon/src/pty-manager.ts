@@ -48,7 +48,7 @@ export class PtyManager {
       try {
         const c = JSON.parse(text.slice(1));
         if (c.type === "resize") this.resize(id, Number(c.cols), Number(c.rows));
-      } catch {}
+      } catch (e) { console.warn(`[pty] kontrol mesajı çözümlenemedi: ${(e as Error).message}`); }
       return;
     }
     this.write(id, text);

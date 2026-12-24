@@ -46,7 +46,7 @@ class StdioClient {
               this.pending.delete(msg.id);
               msg.error ? p.rej(new Error(msg.error.message ?? "MCP hata")) : p.res(msg.result);
             }
-          } catch {}
+          } catch (e) { console.warn(`[mcp] ${this.name} satırı çözümlenemedi: ${(e as Error).message}`); }
         }
       }
     })();
@@ -108,7 +108,7 @@ class StdioClient {
   }
 
   stop() {
-    try { this.proc?.kill(); } catch {}
+    try { this.proc?.kill(); } catch { /* süreç zaten kapanmış olabilir */ }
     this.proc = null;
   }
 }

@@ -31,7 +31,7 @@ export function audit(entry: AuditEntry) {
   if (existsSync(AUDIT_PATH)) {
     try {
       if (statSync(AUDIT_PATH).size > AUDIT_MAX_BYTES) renameSync(AUDIT_PATH, `${AUDIT_PATH}.1`);
-    } catch {}
+    } catch (e) { console.error(`[audit] günlük döndürülemedi: ${(e as Error).message}`); }
   }
   const fresh = !existsSync(AUDIT_PATH);
   appendFileSync(AUDIT_PATH, JSON.stringify(line) + "\n", { encoding: "utf8", mode: 0o600 });

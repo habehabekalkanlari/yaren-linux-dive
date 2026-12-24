@@ -43,7 +43,7 @@ export class MemoryStore {
     if (fresh) {
       try {
         chmodSync(path, 0o600);
-      } catch {}
+      } catch (e) { console.warn(`[memory] veritabanı izinleri 0600 yapılamadı: ${(e as Error).message}`); }
     }
     this.db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 2000;");
     this.db.exec(`
@@ -79,7 +79,7 @@ export class MemoryStore {
   close() {
     try {
       this.db.close();
-    } catch {}
+    } catch (e) { console.warn(`[memory] veritabanı kapatılamadı: ${(e as Error).message}`); }
   }
 
   /* ------------------------------ görevler ------------------------------ */

@@ -53,7 +53,7 @@ export function sse(
     opts.onClose?.();
     try {
       ctrl?.close();
-    } catch {}
+    } catch { /* akış zaten kapanmış olabilir */ }
   };
   const stream = new ReadableStream<Uint8Array>({
     start(ctrl) {

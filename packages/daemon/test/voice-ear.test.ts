@@ -67,7 +67,7 @@ function collectLogs(d: Daemon) {
   void (async () => {
     try {
       for await (const chunk of d.proc.stdout as ReadableStream<Uint8Array>) text += dec.decode(chunk, { stream: true });
-    } catch {}
+    } catch { /* akış kapanınca okuma biter */ }
   })();
   return { text: () => text };
 }

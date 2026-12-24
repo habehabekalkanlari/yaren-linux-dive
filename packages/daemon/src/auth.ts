@@ -24,17 +24,17 @@ export function ensureToken(dataDir: string): string {
       if (existing) {
         try {
           chmodSync(p, 0o600);
-        } catch {}
+        } catch (e) { console.warn(`[auth] token izinleri 0600 yapılamadı: ${(e as Error).message}`); }
         return existing;
       }
-    } catch {}
+    } catch (e) { console.warn(`[auth] token dosyası okunamadı, yeni token üretilecek: ${(e as Error).message}`); }
   }
   mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   const token = randomBytes(32).toString("hex");
   writeFileSync(p, token, { encoding: "utf8", mode: 0o600 });
   try {
     chmodSync(p, 0o600);
-  } catch {}
+  } catch (e) { console.warn(`[auth] yeni token izinleri 0600 yapılamadı: ${(e as Error).message}`); }
   return token;
 }
 

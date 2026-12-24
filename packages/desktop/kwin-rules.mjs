@@ -213,14 +213,14 @@ export function applyKwinRule({ id, keys, env = process.env, reconfigure = true 
     let before = "";
     try {
       before = readFileSync(file, "utf8");
-    } catch {}
+    } catch { /* kural dosyası henüz yoksa boş kabul edilir */ }
     const after = upsertKwinRule(before, id, keys);
     const changed = after !== before;
     if (changed) {
       let mode = 0o644;
       try {
         mode = statSync(file).mode & 0o777;
-      } catch {}
+      } catch { /* izin okunamazsa varsayılan 0644 kullanılır */ }
       mkdirSync(dirname(file), { recursive: true });
       const tmp = `${file}.yaren.tmp`;
       writeFileSync(tmp, after, { mode });

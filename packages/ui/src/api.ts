@@ -88,7 +88,7 @@ async function readSse(body: ReadableStream<Uint8Array>, onEvent: SseHandler, si
         if (ev === "ping" || ev === "open") continue;
         try {
           onEvent(ev, data ? JSON.parse(data) : {});
-        } catch {}
+        } catch { /* bozuk olay atlanır, akış devam eder */ }
       }
     }
   } finally {
@@ -118,7 +118,7 @@ export function subscribe(onEvent: SseHandler, onStatus: (up: boolean) => void) 
         if (!r.ok || !r.body) throw new Error();
         onStatus(true);
         await readSse(r.body, onEvent, ctrl.signal);
-      } catch {}
+      } catch { /* bağlantı koptu; 1.5 sn sonra yeniden denenecek */ }
       if (stopped) break;
       onStatus(false);
       await new Promise((res) => setTimeout(res, 1500));

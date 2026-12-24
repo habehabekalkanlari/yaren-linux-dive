@@ -127,7 +127,7 @@ export default function TerminalPane() {
       try {
         fit.fit();
         sendSize();
-      } catch {}
+      } catch { /* terminal henüz ölçülmediyse fit atlanır */ }
     });
     ro.observe(host.current);
 

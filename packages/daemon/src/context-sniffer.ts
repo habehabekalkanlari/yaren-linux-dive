@@ -112,10 +112,10 @@ export async function startWindowWatcher(): Promise<void> {
                   ? { ok: true, title: String(d.title ?? ""), app: String(d.app ?? ""), pid: Number(d.pid ?? 0), source: "kwin-watcher" }
                   : { ok: false, error: "Pencere okunamadı (aktif pencere yok)" },
               );
-            } catch {}
+            } catch (e) { console.warn(`[context-sniffer] pencere satırı çözümlenemedi: ${(e as Error).message}`); }
           }
         }
-      } catch {}
+      } catch (e) { console.warn(`[context-sniffer] pencere akışı okunamadı: ${(e as Error).message}`); }
     })();
     await Bun.sleep(200); // journalctl -f aboneliği otursun (ilk satır kaçmasın)
     watcher = { name, file, journal };
@@ -132,9 +132,9 @@ export async function stopWindowWatcher() {
   if (watcher) {
     const { name, file, journal } = watcher;
     watcher = null;
-    try { journal.kill(); } catch {}
+    try { journal.kill(); } catch { /* journal zaten kapanmış olabilir */ }
     await kwinUnload(name);
-    try { unlinkSync(file); } catch {}
+    try { unlinkSync(file); } catch { /* geçici kural dosyası zaten silinmiş olabilir */ }
   }
   watcherWin = null;
   lastForeign = null;

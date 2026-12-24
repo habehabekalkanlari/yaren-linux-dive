@@ -42,8 +42,8 @@ export function startWake(onWake: (score: number) => void): void {
             for await (const chunk of mic.stdout as AsyncIterable<Uint8Array>) {
               worker.stdin.write(chunk);
             }
-          } catch {}
-          try { worker.stdin.end(); } catch {}
+          } catch { /* mikrofon/worker kapanınca akış biter */ }
+          try { worker.stdin.end(); } catch { /* stdin zaten kapanmış olabilir */ }
         })();
         curWorker = worker;
         const dec = new TextDecoder();
@@ -59,11 +59,11 @@ export function startWake(onWake: (score: number) => void): void {
               const e = JSON.parse(line);
               if (e.ev === "ready") console.log(`[wake] dinliyor model=${e.model} eşik=${e.threshold}`);
               else if (e.ev === "wake") { console.log(`[wake] hey! skor=${e.score}`); onWake(Number(e.score) || 0); }
-            } catch {}
+            } catch (e) { console.warn(`[wake] satır çözümlenemedi: ${(e as Error).message}`); }
           }
         }
-        try { mic.kill(); } catch {}
-        try { worker.kill(); } catch {}
+        try { mic.kill(); } catch { /* süreç zaten kapanmış olabilir */ }
+        try { worker.kill(); } catch { /* süreç zaten kapanmış olabilir */ }
         if (curMic === mic) curMic = null;
         if (curWorker === worker) curWorker = null;
       } catch (err) {
@@ -78,8 +78,8 @@ export function startWake(onWake: (score: number) => void): void {
 export function stopWake(): void {
   stopped = true;
   generation++;
-  try { curMic?.kill(); } catch {}
-  try { curWorker?.kill(); } catch {}
+  try { curMic?.kill(); } catch { /* süreç zaten kapanmış olabilir */ }
+  try { curWorker?.kill(); } catch { /* süreç zaten kapanmış olabilir */ }
   curMic = null;
   curWorker = null;
 }

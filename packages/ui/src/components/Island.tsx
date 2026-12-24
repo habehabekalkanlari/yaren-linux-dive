@@ -161,7 +161,7 @@ export function Island() {
     dragRef.current = { sx: e.clientX, sy: e.clientY, wx: window.screenX || 0, wy: window.screenY || 0 };
     try {
       (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-    } catch {}
+    } catch { /* pointer capture desteklenmiyorsa sürükleme yine çalışır */ }
   }
   function dragMove(e: React.PointerEvent<HTMLElement>) {
     const d = dragRef.current;

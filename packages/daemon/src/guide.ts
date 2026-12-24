@@ -330,7 +330,7 @@ async function resolveScreenSize(opts: GuideLookupOptions): Promise<{ width: num
       const timer = setTimeout(() => {
         try {
           proc.kill();
-        } catch {}
+        } catch { /* süreç zaten kapanmış olabilir */ }
       }, 1800);
       const [out, code] = await Promise.all([new Response(proc.stdout as ReadableStream).text(), proc.exited]);
       clearTimeout(timer);
@@ -341,7 +341,7 @@ async function resolveScreenSize(opts: GuideLookupOptions): Promise<{ width: num
         if (g && Number(g[3]) > 0 && Number(g[4]) > 0) return { width: Number(g[3]), height: Number(g[4]) };
       }
     }
-  } catch {}
+  } catch { /* kscreen-doctor yoksa/başarısızsa yedek ekran boyutu */ }
   return { width: GUIDE_FALLBACK_SCREEN.width, height: GUIDE_FALLBACK_SCREEN.height };
 }
 
@@ -374,7 +374,7 @@ async function loadAtspiNodes(
     const timer = setTimeout(() => {
       try {
         proc.kill();
-      } catch {}
+      } catch { /* süreç zaten kapanmış olabilir */ }
     }, timeoutMs);
     const [stdout, stderr, code] = await Promise.all([
       new Response(proc.stdout as ReadableStream).text(),
@@ -445,7 +445,7 @@ export async function pressAtspiNode(query: string, opts: PressAtspiOptions = {}
     const timer = setTimeout(() => {
       try {
         proc.kill();
-      } catch {}
+      } catch { /* süreç zaten kapanmış olabilir */ }
     }, timeoutMs);
     const [stdout, stderr, code] = await Promise.all([
       new Response(proc.stdout as ReadableStream).text(),
@@ -532,7 +532,7 @@ export async function typeAtspiNode(query: string, text: string, opts: TypeAtspi
     const timer = setTimeout(() => {
       try {
         proc.kill();
-      } catch {}
+      } catch { /* süreç zaten kapanmış olabilir */ }
     }, timeoutMs);
     const [stdout, stderr, code] = await Promise.all([
       new Response(proc.stdout as ReadableStream).text(),
@@ -636,7 +636,7 @@ async function runAtspiHelper(
   const timer = setTimeout(() => {
     try {
       proc.kill();
-    } catch {}
+    } catch { /* süreç zaten kapanmış olabilir */ }
   }, timeoutMs);
   const [stdout, stderr, code] = await Promise.all([
     new Response(proc.stdout as ReadableStream).text(),

@@ -157,7 +157,7 @@ export function micCommand(): string[] | null {
     try {
       const a = JSON.parse(override);
       if (Array.isArray(a) && a.length && a.every((x) => typeof x === "string")) return a as string[];
-    } catch {}
+    } catch { /* JSON değilse boşlukla ayrılarak komut kabul edilir */ }
     const parts = override.split(/\s+/).filter(Boolean);
     return parts.length ? parts : null;
   }
@@ -205,7 +205,7 @@ export class MicListener {
     if (this.proc) {
       try {
         this.proc.kill();
-      } catch {}
+      } catch { /* süreç zaten kapanmış olabilir */ }
       this.proc = null;
     }
     this.st = { available: false, source: null, reason: "Mikrofon kapalı" };
@@ -245,7 +245,7 @@ export class MicListener {
       timedOut = true;
       try {
         proc.kill();
-      } catch {}
+      } catch { /* süreç zaten kapanmış olabilir */ }
     }, 2000);
     (async () => {
       try {
@@ -267,7 +267,7 @@ export class MicListener {
             this.onPcm(new Int16Array(ab));
           }
         }
-      } catch {}
+      } catch (e) { console.warn(`[snap] mikrofon akışı okunamadı: ${(e as Error).message}`); }
     })();
     void proc.exited.then(async (code) => {
       clearTimeout(noData);
@@ -276,7 +276,7 @@ export class MicListener {
       let errText = "";
       try {
         errText = await new Response(proc.stderr as ReadableStream).text();
-      } catch {}
+      } catch { /* stderr okunamazsa boş kalır */ }
       const firstLine = errText
         .split("\n")
         .map((l) => l.trim())

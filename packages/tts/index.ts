@@ -28,7 +28,7 @@ export async function playWav(buffer: Buffer): Promise<void> {
   } finally {
     try {
       rmSync(dir, { recursive: true, force: true });
-    } catch {}
+    } catch { /* geçici dizin zaten silinmiş olabilir */ }
   }
 }
 

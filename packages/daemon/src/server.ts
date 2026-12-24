@@ -20,6 +20,7 @@ import { createCapabilities } from "./capabilities-service";
 import { createTaskFeedback } from "./task-feedback";
 import { createVoiceSkill } from "./voice-skill";
 import { createPresenceVoice } from "./presence-voice";
+import { createScheduler } from "./scheduler-setup";
 import { BadJsonError, bad, body, guard, guardBody, json, resolveRequestId, sse } from "./http";
 import { openDb, setSetting } from "./db";
 import { createSettings } from "./settings-store";
@@ -35,7 +36,6 @@ import { Security } from "./security";
 import { Sessions } from "./sessions";
 import { Proposals } from "./proposals";
 import { MultiRuns } from "./multirun";
-import { Scheduler } from "./scheduler";
 import { matchAndRunSkill, stripWakeWord, transcribe, voiceStatus } from "./voice";
 import { earStatus, EarSession, logEarUnavailable, prewarmEar, stopEar } from "./voice-ear";
 import { startWake, stopWake } from "./voice-wake";
@@ -201,20 +201,8 @@ const handleVoiceSkill = createVoiceSkill({
 /* ---------- arka plan sohbet (background-chat.ts) ---------- */
 const runInBackground = createBackgroundChat({ sessions, chatDeps: deps, runChat, chatSpeak, broadcast });
 
-const scheduler = new Scheduler(
-  db,
-  async (s) => {
-    // Her zamanlama kendi oturumunu kullanır; yoksa açılır. Canlı mod AÇILMAZ.
-    let sid = s.session_id && sessions.get(s.session_id) ? s.session_id : null;
-    if (!sid) {
-      sid = (await sessions.create({ title: `⏰ ${s.time} ${s.text}`.slice(0, 80) })).id;
-      db.run("UPDATE schedules SET session_id = ? WHERE id = ?", [sid, s.id]);
-    }
-    sessions.reopen(sid);
-    void runInBackground(sid, s.text, "schedule").catch((e) => console.error(`[zamanlama] ${(e as Error).message}`));
-  },
-  broadcast,
-);
+/* ---------- zamanlanmış görev kurulumu (scheduler-setup.ts) ---------- */
+const scheduler = createScheduler({ db, sessions, runInBackground, broadcast });
 
 /* ---------- HTTP/SSE/guard yardımcıları ./http.ts'te ---------- */
 

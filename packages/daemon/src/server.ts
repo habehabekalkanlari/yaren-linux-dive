@@ -16,6 +16,7 @@ import { createEventsHub } from "./events-hub";
 import { createChatSpeak } from "./chat-speak";
 import { createBackgroundChat } from "./background-chat";
 import { createSelectedStatus } from "./providers-status";
+import { createCapabilities } from "./capabilities-service";
 import { BadJsonError, bad, body, guard, guardBody, json, resolveRequestId, sse } from "./http";
 import { openDb, setSetting } from "./db";
 import { createSettings } from "./settings-store";
@@ -447,22 +448,8 @@ registerSettingsRoutes(on, { settings, db, setSetting, snap, broadcast, json, ba
 
 /* ---- Yetenekler / Onboarding / Onay yanıtı / Speculation (tasarım entegrasyonu) ---- */
 
-/** Üç izin + yerel brain/kulak durumu (Permissions sekmesi ve onboarding bunu okur). */
-async function capabilities() {
-  const ear = earStatus();
-  const sel = await selectedStatus(800);
-  const geo = await readScreenGeometry();
-  const mic = snap.status().mic;
-  const a11yOk = !!process.env.AT_SPI_BUS_ADDRESS || !!which("at-spi2-registryd");
-  return {
-    brain: { ok: sel.up && sel.models.length > 0, label: "Yerel Brain", address: "127.0.0.1:8080", provider: sel.label, error: sel.error },
-    ear: { ok: ear.ok, model: ear.model ?? null, reason: ear.reason },
-    screen: { ok: geo.ok, source: geo.source },
-    microphone: { ok: mic.available, reason: mic.reason },
-    accessibility: { ok: a11yOk, reason: a11yOk ? undefined : "AT-SPI bulunamadı (erişilebilirlik ağacı okunamıyor)" },
-    sttAvailable: ear.ok || voiceStatus().ok,
-  };
-}
+/* ---------- yetenek özeti (capabilities-service.ts) ---------- */
+const capabilities = createCapabilities({ earStatus, selectedStatus, readScreenGeometry, snap, which, voiceStatus });
 
 registerCapabilityRoutes(on, { capabilities, settings, db, setSetting, broadcast, json, bad, body });
 

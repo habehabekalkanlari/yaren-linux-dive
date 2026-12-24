@@ -10,6 +10,8 @@ import {
 } from "../onboarding";
 import { onboardingSettings } from "../settings-store";
 import type { createSettings } from "../settings-store";
+import type { CapabilitySummary } from "../capabilities-service";
+export type { CapabilitySummary };
 
 /**
  * Yetenekler ve onboarding route'ları: GET /capabilities, GET/POST /onboarding.
@@ -19,15 +21,6 @@ export type Route = (req: Request, url: URL, params: string[]) => Promise<Respon
 export type OnRoute = (method: string, path: string, h: Route) => unknown;
 
 type Settings = ReturnType<ReturnType<typeof createSettings>>;
-
-export type CapabilitySummary = {
-  brain: { ok: boolean; label: string; address: string; provider: string; error?: string };
-  ear: { ok: boolean; model: string | null; reason?: string };
-  screen: { ok: boolean; source: string };
-  microphone: { ok: boolean; reason?: string };
-  accessibility: { ok: boolean; reason?: string };
-  sttAvailable: boolean;
-};
 
 export type CapabilityRouteDeps = {
   capabilities: () => Promise<CapabilitySummary>;

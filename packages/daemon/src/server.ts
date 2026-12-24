@@ -17,6 +17,7 @@ import { createChatSpeak } from "./chat-speak";
 import { createBackgroundChat } from "./background-chat";
 import { createSelectedStatus } from "./providers-status";
 import { createCapabilities } from "./capabilities-service";
+import { createTaskFeedback } from "./task-feedback";
 import { BadJsonError, bad, body, guard, guardBody, json, resolveRequestId, sse } from "./http";
 import { openDb, setSetting } from "./db";
 import { createSettings } from "./settings-store";
@@ -43,9 +44,9 @@ import { MemoryStore, memoryPath } from "./memory";
 import { cancelTts, getEchoState, setTtsEmitter, speakTts, tts, ttsStatus } from "./tts";
 import { DEFAULT_ECHO_GRACE_MS, shouldDropTranscript } from "./echo-guard";
 import { guideAgentSpeechText, listAtspiWindows, lookupGuide, pressAtspiNode, readAtspiNode, readAtspiWindow, runGuideFlow, typeAtspiNode } from "./guide";
-import { PressService, type PressReplyOutcome } from "./press";
+import { PressService } from "./press";
 import { ReadService } from "./read";
-import { TypeService, type TypeReplyOutcome } from "./type";
+import { TypeService } from "./type";
 import { TaskService } from "./task";
 import { WorkflowService, WorkflowStore } from "./workflows";
 import { predictSpeculativeIntent, preparePlan, speculativePrewarmEnabled } from "./speculation";
@@ -139,19 +140,8 @@ const guideFlow = (query: string) => runGuideFlow(query, { broadcast, speak: say
 /** run_task zinciri (pressService/typeService'ten sonra atanır; onExpire closure'ı çağrı anında görür). */
 let taskService: TaskService | null = null;
 
-function expiredMessage(base: string, stepNo: number | null): string {
-  return stepNo ? `${stepNo}. adımda durdum abi: ${base}` : base;
-}
-
-function publishSessionStep(session: string | null, msg: string, kind: string) {
-  if (session && sessions.get(session)) {
-    const id = sessions.addMessage(session, "step", msg, { kind });
-    broadcast("step", { session, id, text: msg, kind, at: Date.now() });
-    sessions.touch(session, true);
-    sessions.changed();
-  }
-  sayOut(msg);
-}
+/* ---------- görev geri bildirimi (task-feedback.ts) ---------- */
+const taskFeedback = createTaskFeedback({ sessions, broadcast, sayOut });
 
 /** press_element: Guide ile bul/işaretle → onay sorusu → AT-SPI DoAction → doğrula. */
 const pressService = new PressService({
@@ -160,7 +150,7 @@ const pressService = new PressService({
   press: (query, target) => pressAtspiNode(query, { target }),
   onExpire: (info) => {
     const stepNo = taskService?.confirmationExpired(info.session, "press") ?? null;
-    publishSessionStep(info.session, expiredMessage("Onay süresi doldu, basmadım abi.", stepNo), "deny");
+    taskFeedback.publishSessionStep(info.session, taskFeedback.expiredMessage("Onay süresi doldu, basmadım abi.", stepNo), "deny");
   },
 });
 
@@ -171,7 +161,7 @@ const typeService = new TypeService({
   write: (query, text, target, enter) => typeAtspiNode(query, text, { target, enter }),
   onExpire: (info) => {
     const stepNo = taskService?.confirmationExpired(info.session, "type") ?? null;
-    publishSessionStep(info.session, expiredMessage("Onay süresi doldu, yazmadım abi.", stepNo), "deny");
+    taskFeedback.publishSessionStep(info.session, taskFeedback.expiredMessage("Onay süresi doldu, yazmadım abi.", stepNo), "deny");
   },
 });
 
@@ -200,22 +190,6 @@ const taskServiceRef = new TaskService({
 });
 taskService = taskServiceRef;
 
-/** Zincir adımlarını sohbete yaz + SSE'ye yayınla (sesli komut / /task/cancel yolu). */
-function presentTaskStep(session: string | null, text: string, kind = "info") {
-  const ev = { session, id: 0, text, kind, at: Date.now() };
-  if (session && sessions.get(session)) {
-    ev.id = sessions.addMessage(session, "step", text, { kind });
-    sessions.touch(session, true);
-    sessions.changed();
-  }
-  broadcast("step", ev);
-}
-
-function presentConfirmReply(r: PressReplyOutcome | TypeReplyOutcome) {
-  publishSessionStep(r.session, r.message, r.outcome === "approved" ? "action" : "deny");
-}
-const presentPressReply = (r: PressReplyOutcome) => presentConfirmReply(r);
-const presentTypeReply = (r: TypeReplyOutcome) => presentConfirmReply(r);
 
 const deps = {
   sessions,
@@ -252,7 +226,7 @@ async function handleVoiceSkill(text: string) {
   // Sesli onay/iptal/dur: bekleyen run_task zincirini sürdür veya durdur.
   const voiceIo = {
     session: null,
-    step: (msg: string, kind?: string, session?: string | null) => presentTaskStep(session ?? null, msg, kind),
+    step: (msg: string, kind?: string, session?: string | null) => taskFeedback.presentTaskStep(session ?? null, msg, kind),
     speak: sayOut,
   };
   const taskReply = await taskServiceRef.reply(null, text, voiceIo);
@@ -263,13 +237,13 @@ async function handleVoiceSkill(text: string) {
   // Sesli "yaz/evet/onayla" ya da "yok/vazgeç/Esc": bekleyen type_element onayını çöz.
   const typeReply = await typeService.reply(null, text);
   if (typeReply) {
-    presentTypeReply(typeReply);
+    taskFeedback.presentTypeReply(typeReply);
     return;
   }
   // Sesli "bas/evet/onayla" ya da "yok/vazgeç/Esc": bekleyen press_element onayını çöz.
   const pressReply = await pressService.reply(null, text);
   if (pressReply) {
-    presentPressReply(pressReply);
+    taskFeedback.presentPressReply(pressReply);
     return;
   }
   const m = await matchAndRunSkill(text);
@@ -455,7 +429,7 @@ registerCapabilityRoutes(on, { capabilities, settings, db, setSetting, broadcast
 
 registerWorkflowRoutes(on, { workflows, classifyConfirmationReply, speculativePrewarmEnabled, predictSpeculativeIntent, preparePlan, json, bad, body });
 /* ---- run_task: bekleyen görev zinciri ---- */
-registerPendingRoutes(on, { taskService: taskServiceRef, pressService, typeService, presentTaskStep, sayOut, json, body });
+registerPendingRoutes(on, { taskService: taskServiceRef, pressService, typeService, presentTaskStep: taskFeedback.presentTaskStep, sayOut, json, body });
 
 registerMemoryRoutes(on, { memory, json, bad, body });
 

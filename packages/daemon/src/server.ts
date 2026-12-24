@@ -53,6 +53,8 @@ import { TypeService, type TypeReplyOutcome } from "./type";
 import { TaskService } from "./task";
 import { WorkflowService, WorkflowStore } from "./workflows";
 import { registerMemoryRoutes } from "./routes/memory";
+import { registerScheduleRoutes } from "./routes/schedules";
+import { registerSnapRoutes } from "./routes/snap";
 
 const VERSION = "0.1.0";
 ensureDataDirs();
@@ -630,17 +632,7 @@ on("POST", "/multirun/:id/choose", async (req, _u, [id]) => {
 });
 on("POST", "/multirun/:id/stop", (_r, _u, [id]) => json({ stopped: multiruns.stop(id) }));
 
-/* ---- Zamanlanmış görevler ---- */
-on("GET", "/schedules", () => json({ schedules: scheduler.list() }));
-on("POST", "/schedules", async (req) => {
-  const r = scheduler.create(await body(req));
-  return r.ok ? json(r) : bad(r.error);
-});
-on("PATCH", "/schedules/:id", async (req, _u, [id]) => {
-  const r = scheduler.update(id, await body(req));
-  return r.ok ? json(r) : bad(r.error);
-});
-on("DELETE", "/schedules/:id", (_r, _u, [id]) => (scheduler.remove(id), json({ ok: true })));
+registerScheduleRoutes(on, { scheduler, json, bad, body });
 
 /* ---- Sesli komut (yerel whisper.cpp) ---- */
 on("GET", "/voice/status", () => json({ ...voiceStatus(), ear: earStatus() }));
@@ -1015,16 +1007,7 @@ on("POST", "/speculation/predict", async (req) => {
 
 registerMemoryRoutes(on, { memory, json, bad, body });
 
-/* ---- parmak şıklatma (snap) ---- */
-on("GET", "/snap/status", () => json(snap.status()));
-on("POST", "/snap/test", async (req) => {
-  let b: any = {};
-  try {
-    b = await body(req);
-  } catch (e) { console.warn(`[daemon] req=${resolveRequestId(req)} /snap/test gövdesi okunamadı: ${(e as Error).message}`); }
-  const r = await snap.simulate({ silence: b?.silence === true });
-  return json(r, r.status === "ignored" ? 409 : r.status === "error" ? 500 : 200);
-});
+registerSnapRoutes(on, { snap, json, body });
 
 /* ---- Ajan görev çekirdeği (FAZ A): dry-run plan → onay → güvenli adımlar ---- */
 on("GET", "/agent/briefing", () => json(briefing.get()));

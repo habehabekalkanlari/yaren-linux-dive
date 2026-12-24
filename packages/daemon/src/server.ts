@@ -2,8 +2,7 @@
  * Yaren Linux Dive daemon — 127.0.0.1:4096
  * HTTP + SSE + WS. Sadece yerel. Bulut / auth / relay / senkron YOK.
  */
-import { existsSync } from "node:fs";
-import { join, normalize } from "node:path";
+import { join } from "node:path";
 import { runAction, validateAction } from "./actions";
 import { TicketStore, ensureToken, safeEqual } from "./auth";
 import { installLogCapture } from "./logging";
@@ -11,7 +10,8 @@ import { AgentTasks, runChat } from "./agent";
 import { BriefingService } from "./briefing";
 import { audit, tailAudit } from "./audit";
 import { listSkills } from "./composer";
-import { DATA_DIR, HOST, PORT, UI_DIST, ensureDataDirs } from "./config";
+import { DATA_DIR, HOST, PORT, ensureDataDirs } from "./config";
+import { createServeStatic } from "./static-ui";
 import { BadJsonError, bad, body, guard, guardBody, json, resolveRequestId, sse } from "./http";
 import { openDb, setSetting } from "./db";
 import { createSettings } from "./settings-store";
@@ -540,45 +540,7 @@ registerSnapRoutes(on, { snap, json, body });
 registerAgentRoutes(on, { agentTasks, briefing, sessions, json, bad, body });
 
 /* ---------- statik UI ---------- */
-const MIME: Record<string, string> = {
-  ".html": "text/html; charset=utf-8",
-  ".js": "text/javascript; charset=utf-8",
-  ".css": "text/css; charset=utf-8",
-  ".woff2": "font/woff2",
-  ".woff": "font/woff",
-  ".svg": "image/svg+xml",
-  ".png": "image/png",
-  ".wav": "audio/wav",
-};
-const CSP = [
-  "default-src 'self'",
-  `connect-src 'self' ws://${HOST}:${PORT}`,
-  "img-src 'self' data:",
-  "style-src 'self' 'unsafe-inline'",
-  "font-src 'self' data:", // Vite küçük font dosyalarını data: olarak gömer
-  "script-src 'self'",
-  "object-src 'none'",
-  "base-uri 'none'",
-  "frame-ancestors 'none'",
-].join("; ");
-
-function serveStatic(pathname: string): Response {
-  let decoded: string;
-  try {
-    decoded = decodeURIComponent(pathname);
-  } catch {
-    return bad("Geçersiz URL", 400);
-  }
-  const rel = normalize(decoded).replace(/^(\.\.(\/|$))+/, "");
-  let file = join(UI_DIST, rel === "/" ? "index.html" : rel);
-  if (!file.startsWith(UI_DIST + "/") || !existsSync(file) || file.endsWith("/")) file = join(UI_DIST, "index.html");
-  if (!existsSync(file)) return new Response("UI derlenmedi: bun run build:ui", { status: 503 });
-  const ext = file.slice(file.lastIndexOf("."));
-  const headers: Record<string, string> = { "content-type": MIME[ext] ?? "application/octet-stream", "x-content-type-options": "nosniff" };
-  if (ext === ".html") headers["content-security-policy"] = CSP;
-  if (file.includes("/assets/")) headers["cache-control"] = "public, max-age=31536000, immutable";
-  return new Response(Bun.file(file), { headers });
-}
+const serveStatic = createServeStatic({ bad });
 
 /* ---------- sunucu ---------- */
 type WsData = { term: string; detach?: () => void };

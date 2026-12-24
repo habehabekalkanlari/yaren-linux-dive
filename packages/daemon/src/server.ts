@@ -66,6 +66,7 @@ import { registerPresenceRoutes } from "./routes/presence";
 import { registerTtsRoutes } from "./routes/tts";
 import { registerEventRoutes } from "./routes/events";
 import { registerVoiceRoutes } from "./routes/voice";
+import { registerChatRoutes } from "./routes/chat";
 
 const VERSION = "0.1.0";
 ensureDataDirs();
@@ -481,45 +482,7 @@ registerPresenceRoutes(on, { presenceMode: () => presenceMode, runGuideFlow, bro
 registerTtsRoutes(on, { ttsStatus, speakTts, cancelTts, json, bad, body });
 
 /* ---- sohbet ---- */
-on("POST", "/chat/stream", async (req) => {
-  const b = await body(req);
-  if (!b.session || typeof b.text !== "string") return bad("session ve text gerekli");
-  if (!sessions.get(b.session)) return bad("Oturum yok", 404);
-  if (sessions.running.has(b.session)) return bad("Bu oturumda zaten çalışan bir istek var", 409);
-  const ctrl = new AbortController();
-  sessions.running.set(b.session, ctrl);
-  sessions.changed();
-  chatSpeakStart(b.session);
-  return sse(
-    async (emit) => {
-      try {
-        const origin = b.origin === "voice" ? "voice" : undefined;
-        await runChat(
-          deps,
-          { session: b.session, text: b.text, capture: !!b.capture, origin, reasoning: b.reasoning },
-          (ev, data) => {
-            emit(ev, data);
-            chatSpeakEvent(b.session, ev, data);
-          },
-          ctrl.signal,
-        );
-      } finally {
-        chatSpeakEnd(b.session);
-        if (sessions.running.get(b.session) === ctrl) sessions.running.delete(b.session);
-        // Her durumda (bitti / Durdur / model yok / hata) session.json + diff.patch diske yazılır
-        await sessions.snapshot(b.session).catch((e) => console.error(`[daemon] snapshot: ${(e as Error).message}`));
-        sessions.changed();
-      }
-    },
-    { onClose: () => ctrl.abort() }, // istemci bağlantıyı keserse (Durdur) model akışı da kesilir
-  );
-});
-on("POST", "/chat/stop", async (req) => {
-  const b = await body(req);
-  const c = b.session ? sessions.running.get(b.session) : undefined;
-  c?.abort();
-  return json({ stopped: !!c });
-});
+registerChatRoutes(on, { sessions, chatDeps: deps, runChat, sse, chatSpeakStart, chatSpeakEvent, chatSpeakEnd, json, bad, body });
 
 registerDesktopRoutes(on, {
   captureScreen,

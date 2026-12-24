@@ -13,7 +13,8 @@ import { audit, tailAudit } from "./audit";
 import { listSkills } from "./composer";
 import { DATA_DIR, HOST, PORT, UI_DIST, ensureDataDirs } from "./config";
 import { BadJsonError, bad, body, guard, guardBody, json, resolveRequestId, sse } from "./http";
-import { getSetting, openDb, setSetting } from "./db";
+import { openDb, setSetting } from "./db";
+import { createSettings, islandSettings, onboardingSettings } from "./settings-store";
 import { activeWindow, captureScreen, lastPointerPosition, readScreenGeometry, rememberForeignWindow, screenScale, which, ydotoolStatus } from "./desktop";
 import { cachedActiveWindowTitle, sniffContext, startWindowWatcher, stopWindowWatcher } from "./context-sniffer";
 import { status as gitStatus } from "./git";
@@ -391,49 +392,8 @@ function authorized(req: Request, url: URL, ticketAllowed: boolean): boolean {
   return false;
 }
 
-/* ---------- ayarlar ---------- */
-const DEFAULT_SETTINGS = {
-  hotkey: "Super+Space",
-  captureMaxEdge: 1280,
-  snapEnabled: false,
-  /** Ada (Floating Island): konum presetleri bottomCenter/topCenter, palet Dusk/Mist/Graphite. */
-  island: { preset: "bottomCenter", palette: "Graphite", reduceMotion: false, reduceTransparency: false, launchAtStartup: false, trayVisible: true },
-  /** Agent: Hızlı / Planlama model seçimi (Cloudglide'daki model satırı karşılığı). */
-  agentMode: "fast",
-  onboarding: { completed: false, step: "permissions" },
-};
-
-function islandSettings(raw: unknown) {
-  const i = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
-  const d = DEFAULT_SETTINGS.island;
-  return {
-    preset: i.preset === "topCenter" ? "topCenter" : "bottomCenter",
-    palette: i.palette === "Dusk" || i.palette === "Mist" || i.palette === "Graphite" ? i.palette : d.palette,
-    reduceMotion: i.reduceMotion === true,
-    reduceTransparency: i.reduceTransparency === true,
-    launchAtStartup: i.launchAtStartup === true,
-    trayVisible: i.trayVisible !== false,
-  };
-}
-
-function onboardingSettings(raw: unknown) {
-  const o = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
-  return {
-    completed: o.completed === true,
-    step: o.step === "agent" || o.step === "voice" ? o.step : "permissions",
-  };
-}
-
-const settings = () => {
-  const saved = getSetting<Record<string, unknown>>(db, "app", {});
-  return {
-    ...DEFAULT_SETTINGS,
-    ...saved,
-    island: islandSettings(saved.island),
-    onboarding: onboardingSettings(saved.onboarding),
-    agentMode: saved.agentMode === "plan" ? "plan" : "fast",
-  };
-};
+/* ---------- ayarlar (settings-store.ts) ---------- */
+const settings = createSettings(db);
 
 /** Parmak şıklatma: ayar açıksa mikrofon dinlenir; varsayılan KAPALI. */
 const snap = new SnapFeature({ sec, enabled: () => settings().snapEnabled === true });

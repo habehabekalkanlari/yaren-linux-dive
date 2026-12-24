@@ -18,6 +18,7 @@ import { createBackgroundChat } from "./background-chat";
 import { createSelectedStatus } from "./providers-status";
 import { createCapabilities } from "./capabilities-service";
 import { createTaskFeedback } from "./task-feedback";
+import { createVoiceSkill } from "./voice-skill";
 import { BadJsonError, bad, body, guard, guardBody, json, resolveRequestId, sse } from "./http";
 import { openDb, setSetting } from "./db";
 import { createSettings } from "./settings-store";
@@ -218,62 +219,18 @@ const briefing = new BriefingService(
   { statePath: join(DATA_DIR, "briefing.json"), broadcast },
 );
 
-/**
- * Sesli final metni bir skill'e uyuyorsa: açıksa çalıştır, spoken'ı seslendir, metni sohbete düşür.
- * Kapalıysa sessiz hata yok: log bas ve normal akış aynen devam etsin.
- */
-async function handleVoiceSkill(text: string) {
-  // Sesli onay/iptal/dur: bekleyen run_task zincirini sürdür veya durdur.
-  const voiceIo = {
-    session: null,
-    step: (msg: string, kind?: string, session?: string | null) => taskFeedback.presentTaskStep(session ?? null, msg, kind),
-    speak: sayOut,
-  };
-  const taskReply = await taskServiceRef.reply(null, text, voiceIo);
-  if (taskReply) {
-    workflows.finishTask(null, taskReply.outcome, { step: voiceIo.step, speak: sayOut });
-    return;
-  }
-  // Sesli "yaz/evet/onayla" ya da "yok/vazgeç/Esc": bekleyen type_element onayını çöz.
-  const typeReply = await typeService.reply(null, text);
-  if (typeReply) {
-    taskFeedback.presentTypeReply(typeReply);
-    return;
-  }
-  // Sesli "bas/evet/onayla" ya da "yok/vazgeç/Esc": bekleyen press_element onayını çöz.
-  const pressReply = await pressService.reply(null, text);
-  if (pressReply) {
-    taskFeedback.presentPressReply(pressReply);
-    return;
-  }
-  const m = await matchAndRunSkill(text);
-  if (!m.matched) {
-    sayOut(text);
-    return;
-  }
-  if (!m.enabled) {
-    console.log(`[skill] matched=${m.skillId} enabled=false`);
-    sayOut(text);
-    return;
-  }
-  if ("error" in m) {
-    console.log(`[skill] matched=${m.skillId} error=${m.error}`);
-    sayOut(m.error);
-    return;
-  }
-  console.log(`[skill] matched=${m.skillId} enabled=true`);
-  sayOut(m.result.spoken?.trim() || m.result.text);
-  try {
-    const s = await sessions.create({ title: `🎙 ${text}`.slice(0, 80) });
-    sessions.addMessage(s.id, "user", text, { origin: "voice" });
-    sessions.addMessage(s.id, "assistant", m.result.text, { skill: m.skillId });
-    sessions.touch(s.id);
-    sessions.changed();
-    broadcast("chat:done", { session: s.id, reason: "skill", skill: m.skillId });
-  } catch (e) {
-    console.log(`[skill] chat error=${(e as Error).message}`);
-  }
-}
+/* ---------- sesli skill akışı (voice-skill.ts) ---------- */
+const handleVoiceSkill = createVoiceSkill({
+  taskService: taskServiceRef,
+  workflows,
+  typeService,
+  pressService,
+  taskFeedback,
+  matchAndRunSkill,
+  sayOut,
+  sessions,
+  broadcast,
+});
 
 /* ---------- arka plan sohbet (background-chat.ts) ---------- */
 const runInBackground = createBackgroundChat({ sessions, chatDeps: deps, runChat, chatSpeak, broadcast });

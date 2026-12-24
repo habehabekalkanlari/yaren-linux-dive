@@ -62,6 +62,8 @@ import { registerSettingsRoutes } from "./routes/settings";
 import { registerCapabilityRoutes } from "./routes/capabilities";
 import { registerSessionRoutes } from "./routes/sessions";
 import { registerInputRoutes } from "./routes/input";
+import { registerPresenceRoutes } from "./routes/presence";
+import { registerTtsRoutes } from "./routes/tts";
 
 const VERSION = "0.1.0";
 ensureDataDirs();
@@ -566,32 +568,9 @@ on("POST", "/voice/ear/stream", () => {
   );
 });
 
-/* ---- Ada (Floating Island) göstergesi: idle | listen | voice ---- */
-on("GET", "/presence/status", () => json({ mode: presenceMode }));
-
-/* ---- Guide: öğeyi bul, işaretle (overlay SSE), kısa Türkçe söyle — asla tıklama yok ---- */
-on("POST", "/guide", async (req) => {
-  const b = await body(req);
-  const query = typeof b.query === "string" ? b.query.trim() : "";
-  if (!query) return bad("query gerekli");
-  const { result } = await runGuideFlow(query, { broadcast, speak: sayGuide });
-  return json(result);
-});
-
-/* ---- Piper TTS (tek ses motoru; eSpeak yok, model yoksa hata) ---- */
-on("GET", "/tts/status", () => json(ttsStatus()));
-on("POST", "/tts/say", async (req) => {
-  const b = await body(req);
-  const text = typeof b.text === "string" ? b.text : "";
-  if (!text.trim()) return bad("Metin boş");
-  const r = speakTts(text);
-  if (!r.ok) return json({ ok: false, error: r.error }, 503);
-  return json(r);
-});
-on("POST", "/tts/stop", () => {
-  cancelTts("kullanıcı");
-  return json({ ok: true });
-});
+/* ---- Ada / Guide / TTS ---- */
+registerPresenceRoutes(on, { presenceMode: () => presenceMode, runGuideFlow, broadcast, sayGuide, json, bad, body });
+registerTtsRoutes(on, { ttsStatus, speakTts, cancelTts, json, bad, body });
 
 /* ---- sohbet ---- */
 on("POST", "/chat/stream", async (req) => {

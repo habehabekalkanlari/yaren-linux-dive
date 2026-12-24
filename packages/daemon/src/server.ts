@@ -19,6 +19,7 @@ import { createSelectedStatus } from "./providers-status";
 import { createCapabilities } from "./capabilities-service";
 import { createTaskFeedback } from "./task-feedback";
 import { createVoiceSkill } from "./voice-skill";
+import { createPresenceVoice } from "./presence-voice";
 import { BadJsonError, bad, body, guard, guardBody, json, resolveRequestId, sse } from "./http";
 import { openDb, setSetting } from "./db";
 import { createSettings } from "./settings-store";
@@ -43,7 +44,6 @@ import { SnapFeature } from "./snap";
 import { MemoryStore, memoryPath } from "./memory";
 
 import { cancelTts, getEchoState, setTtsEmitter, speakTts, tts, ttsStatus } from "./tts";
-import { DEFAULT_ECHO_GRACE_MS, shouldDropTranscript } from "./echo-guard";
 import { guideAgentSpeechText, listAtspiWindows, lookupGuide, pressAtspiNode, readAtspiNode, readAtspiWindow, runGuideFlow, typeAtspiNode } from "./guide";
 import { PressService } from "./press";
 import { ReadService } from "./read";
@@ -90,43 +90,9 @@ const workflows = new WorkflowService(new WorkflowStore(join(DATA_DIR, "workflow
 const { subscribers, broadcast } = createEventsHub();
 setTtsEmitter(broadcast); // Piper TTS olayları (tts:start / sentence / done / cancel / error) /events'e gider
 
-/** Ada (Floating Island) göstergesi için sade durum: idle | listen | voice. */
-type PresenceMode = "idle" | "listen" | "voice";
-let presenceMode: PresenceMode = "idle";
-function setPresence(mode: PresenceMode) {
-  if (presenceMode === mode) return;
-  presenceMode = mode;
-  broadcast("presence", { mode, at: Date.now() });
-}
-
-/** Guide sesi: TTS kapalı/hazır değilse sessizce geç; hata üretmez. */
-function sayGuide(text: string) {
-  if (process.env.YAREN_TTS === "0" || tts.isMuted()) return;
-  try {
-    if (!ttsStatus().ok) return;
-    speakTts(text);
-  } catch { /* TTS kapalıysa/başarısızsa guide sessiz kalır */ }
-}
-
-/** Ses: Piper TTS (eSpeak yok). Testlerde YAREN_TTS=0 otomatik konuşmayı kapatır. */
-function sayOut(text: string) {
-  const t = String(text ?? "").trim();
-  if (!t || process.env.YAREN_TTS === "0") return;
-  try {
-    speakTts(t);
-  } catch (e) { console.warn(`[tts] seslendirme başarısız: ${(e as Error).message}`); }
-}
-let lastWakeAt = 0;
-function onWake(): void {
-  const now = Date.now();
-  const echo = getEchoState();
-  if (tts.isSpeaking() || now - lastWakeAt < 20000) return;
-  if (echo.endedAt && now - echo.endedAt < 3000) return;
-  lastWakeAt = now;
-  broadcast("wake", { at: now });
-  setPresence("listen");
-  sayOut("efendim abi");
-}
+/* ---------- ada durumu / ses / wake (presence-voice.ts) ---------- */
+const presenceVoice = createPresenceVoice({ broadcast, tts, ttsStatus, speakTts, getEchoState });
+const { setPresence, sayGuide, sayOut, onWake } = presenceVoice;
 startWake(onWake);
 
 /* ---------- sohbet cevabı seslendirme tamponu (chat-speak.ts) ---------- */
@@ -204,7 +170,7 @@ const deps = {
   read: readService,
   task: taskServiceRef,
   workflows,
-  speak: sayOut,
+  speak: presenceVoice.sayOut,
 };
 const multiruns = new MultiRuns(deps);
 /** FAZ A: yerel ajan görev çekirdeği (dry-run plan → onay → adımlar). */
@@ -227,7 +193,7 @@ const handleVoiceSkill = createVoiceSkill({
   pressService,
   taskFeedback,
   matchAndRunSkill,
-  sayOut,
+  sayOut: presenceVoice.sayOut,
   sessions,
   broadcast,
 });
@@ -334,12 +300,12 @@ registerVoiceRoutes(on, {
   ear,
   tts,
   cancelTts,
-  setPresence,
+  setPresence: presenceVoice.setPresence,
   handleVoiceSkill,
-  sayOut,
+  sayOut: presenceVoice.sayOut,
   stopWake,
   startWake,
-  onWake,
+  onWake: presenceVoice.onWake,
   sse,
   json,
   bad,
@@ -347,7 +313,7 @@ registerVoiceRoutes(on, {
 });
 
 /* ---- Ada / Guide / TTS ---- */
-registerPresenceRoutes(on, { presenceMode: () => presenceMode, runGuideFlow, broadcast, sayGuide, json, bad, body });
+registerPresenceRoutes(on, { presenceMode: presenceVoice.getPresenceMode, runGuideFlow, broadcast, sayGuide: presenceVoice.sayGuide, json, bad, body });
 registerTtsRoutes(on, { ttsStatus, speakTts, cancelTts, json, bad, body });
 
 /* ---- sohbet ---- */

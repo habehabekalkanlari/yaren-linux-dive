@@ -12,6 +12,7 @@ import { audit, tailAudit } from "./audit";
 import { listSkills } from "./composer";
 import { DATA_DIR, HOST, PORT, ensureDataDirs } from "./config";
 import { createServeStatic } from "./static-ui";
+import { createEventsHub } from "./events-hub";
 import { BadJsonError, bad, body, guard, guardBody, json, resolveRequestId, sse } from "./http";
 import { openDb, setSetting } from "./db";
 import { createSettings } from "./settings-store";
@@ -80,10 +81,7 @@ const memory = new MemoryStore(memoryPath());
 const workflows = new WorkflowService(new WorkflowStore(join(DATA_DIR, "workflows.json")));
 
 /* ---------- olay yayını (UI'nın /events SSE aboneleri) ---------- */
-const subscribers = new Set<(ev: string, data: unknown) => void>();
-const broadcast = (ev: string, data: unknown) => {
-  for (const s of subscribers) s(ev, data);
-};
+const { subscribers, broadcast } = createEventsHub();
 setTtsEmitter(broadcast); // Piper TTS olayları (tts:start / sentence / done / cancel / error) /events'e gider
 
 /** Ada (Floating Island) göstergesi için sade durum: idle | listen | voice. */

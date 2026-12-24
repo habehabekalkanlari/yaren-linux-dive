@@ -14,6 +14,7 @@ import { DATA_DIR, HOST, PORT, ensureDataDirs } from "./config";
 import { createServeStatic } from "./static-ui";
 import { createEventsHub } from "./events-hub";
 import { createChatSpeak } from "./chat-speak";
+import { createBackgroundChat } from "./background-chat";
 import { BadJsonError, bad, body, guard, guardBody, json, resolveRequestId, sse } from "./http";
 import { openDb, setSetting } from "./db";
 import { createSettings } from "./settings-store";
@@ -298,33 +299,8 @@ async function handleVoiceSkill(text: string) {
   }
 }
 
-/**
- * Arka planda sohbet başlat (zamanlanmış görev, sesli komut). /chat/stream ile aynı yol:
- * aynı izin kartları, aynı dry-run. Olaylar /events'e yayınlanır.
- */
-async function runInBackground(sessionId: string, text: string, origin: "voice" | "schedule") {
-  if (sessions.running.has(sessionId)) throw new Error("Bu oturumda zaten çalışan bir istek var");
-  const ctrl = new AbortController();
-  sessions.running.set(sessionId, ctrl);
-  sessions.changed();
-  chatSpeak.start(sessionId);
-  try {
-    await runChat(
-      deps,
-      { session: sessionId, text, origin },
-      (ev, data) => {
-        broadcast(`chat:${ev}`, { session: sessionId, ...(data as object) });
-        chatSpeak.event(sessionId, ev, data);
-      },
-      ctrl.signal,
-    );
-  } finally {
-    chatSpeak.end(sessionId);
-    if (sessions.running.get(sessionId) === ctrl) sessions.running.delete(sessionId);
-    await sessions.snapshot(sessionId).catch(() => {});
-    sessions.changed();
-  }
-}
+/* ---------- arka plan sohbet (background-chat.ts) ---------- */
+const runInBackground = createBackgroundChat({ sessions, chatDeps: deps, runChat, chatSpeak, broadcast });
 
 const scheduler = new Scheduler(
   db,

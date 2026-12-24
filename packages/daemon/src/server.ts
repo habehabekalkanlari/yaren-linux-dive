@@ -64,6 +64,7 @@ import { registerSessionRoutes } from "./routes/sessions";
 import { registerInputRoutes } from "./routes/input";
 import { registerPresenceRoutes } from "./routes/presence";
 import { registerTtsRoutes } from "./routes/tts";
+import { registerEventRoutes } from "./routes/events";
 
 const VERSION = "0.1.0";
 ensureDataDirs();
@@ -419,20 +420,8 @@ async function selectedStatus(timeoutMs = 1500) {
 
 registerSystemRoutes(on, { version: VERSION, selectedStatus, ydotoolStatus, sec, json });
 
-/* ---- SSE ticket: EventSource/başlık gönderemeyen istemciler için 30 sn geçerli, tek kullanımlık ---- */
-on("POST", "/events/ticket", () => json(tickets.issue()));
-
-on("GET", "/events", () => {
-  let sub: ((ev: string, data: unknown) => void) | null = null;
-  return sse(
-    (emit) => {
-      sub = emit;
-      subscribers.add(emit);
-      emit("hello", { mode: sec.mode, live: sec.liveMode, pending: sec.pending(), running: [...sessions.running.keys()] });
-    },
-    { persistent: true, onClose: () => void (sub && subscribers.delete(sub)) },
-  );
-});
+/* ---- events / SSE ---- */
+registerEventRoutes(on, { tickets, subscribers, sec, sessions, sse, json });
 
 registerModelRoutes(on, {
   db,

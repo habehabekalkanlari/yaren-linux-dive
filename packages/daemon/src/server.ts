@@ -23,7 +23,7 @@ import { describeError, listModels } from "./models";
 import { testConnection } from "./model_test";
 import { activeProvider, getModelConfig, mergeConfig, publicConfig, saveModelConfig } from "./providers";
 import { registerSecret } from "./redact";
-import { MODE_LABEL, MODES, Security, type Mode } from "./security";
+import { Security } from "./security";
 import { Sessions } from "./sessions";
 import { Proposals } from "./proposals";
 import { MultiRuns } from "./multirun";
@@ -61,6 +61,7 @@ import { registerMultirunRoutes } from "./routes/multirun";
 import { registerSettingsRoutes } from "./routes/settings";
 import { registerCapabilityRoutes } from "./routes/capabilities";
 import { registerSessionRoutes } from "./routes/sessions";
+import { registerInputRoutes } from "./routes/input";
 
 const VERSION = "0.1.0";
 ensureDataDirs();
@@ -645,49 +646,8 @@ registerDesktopRoutes(on, {
   body,
 });
 
-/* ---- girdi: dry-run + izin kartı + audit runAction içinde ---- */
-const inputRoute =
-  (kind: "mouse_move" | "click" | "type"): Route =>
-  async (req) => {
-    const b = await body(req);
-    // API koordinatı MANTIKSAL ekran pikselidir. Görüntü uzayı yalnızca ajan akışında (ekran görüntüsü + mapToScreen) anlamlıdır.
-    if (b.coord !== undefined && b.coord !== "logical")
-      return bad('API koordinatı mantıksaldır; "coord":"image" yalnızca ajan akışında (ekran görüntüsüyle) desteklenir', 400);
-    const a = validateAction({ ...b, action: kind });
-    if (!a) return bad("Geçersiz parametre");
-    const r = await runAction(a, { sec, session: b.session ?? null, model: b.model ?? "kullanıcı", cwd: null, signal: req.signal });
-    return json(r, r.status === "denied" ? 403 : r.status === "error" ? 500 : 200);
-  };
-on("POST", "/input/mouse_move", inputRoute("mouse_move"));
-on("POST", "/input/click", inputRoute("click"));
-on("POST", "/input/type", inputRoute("type"));
-on("GET", "/input/status", async () => json({ ydotool: await ydotoolStatus(), live: sec.liveMode, pointer: lastPointerPosition() }));
-
-/* ---- izinler / mod / canlı ---- */
-on("GET", "/permissions", () => json({ pending: sec.pending(), history: sec.history() }));
-on("POST", "/permissions/:id", async (req, _u, [id]) => {
-  const b = await body(req);
-  if (b.decision !== "allow" && b.decision !== "deny") return bad("decision: allow | deny");
-  return sec.decide(id, b.decision) ? json({ ok: true }) : bad("İzin bulunamadı ya da zaten karara bağlandı", 404);
-});
-on("GET", "/mode", () => json({ mode: sec.mode, label: MODE_LABEL[sec.mode], modes: MODES.map((m) => ({ id: m, label: MODE_LABEL[m] })) }));
-on("POST", "/mode", async (req) => {
-  const b = await body(req);
-  if (b.cycle) sec.cycleMode();
-  else if ((MODES as readonly string[]).includes(b.mode)) sec.setMode(b.mode as Mode);
-  else return bad("Geçersiz mod");
-  return json({ mode: sec.mode, label: MODE_LABEL[sec.mode] });
-});
-on("POST", "/live", async (req) => {
-  const b = await body(req);
-  if (b.on === true) {
-    if (b.confirm !== "CANLI") return bad("Canlı mod için açık onay gerekli", 403);
-    const st = await ydotoolStatus();
-    if (!st.ok) return bad(`Canlı mod açılamadı: ${st.reason}`, 409);
-    sec.setLive(true);
-  } else sec.setLive(false);
-  return json({ live: sec.liveMode });
-});
+/* ---- girdi / izin / mod / canlı ---- */
+registerInputRoutes(on, { sec, validateAction, runAction, ydotoolStatus, lastPointerPosition, json, bad, body });
 
 /* ---- terminal (WS /terminal/:id) — pty-manager ---- */
 registerTerminalRoutes(on, { pty, json, body });

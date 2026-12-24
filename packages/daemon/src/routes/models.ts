@@ -5,6 +5,8 @@ import type { testConnection } from "../model_test";
 import type { describeError, listModels } from "../models";
 import type { activeProvider, getModelConfig, mergeConfig, publicConfig, saveModelConfig } from "../providers";
 import type { registerSecret } from "../redact";
+import type { SelectedStatus } from "../providers-status";
+export type { SelectedStatus };
 
 /**
  * Model / sağlayıcı ayarları route'ları.
@@ -13,15 +15,6 @@ import type { registerSecret } from "../redact";
  */
 export type Route = (req: Request, url: URL, params: string[]) => Promise<Response> | Response;
 export type OnRoute = (method: string, path: string, h: Route) => unknown;
-
-export type SelectedStatus = {
-  id: string;
-  label: string;
-  up: boolean;
-  models: string[];
-  error?: string;
-  remote: boolean;
-};
 
 export type ModelRouteDeps = {
   db: Db;

@@ -15,6 +15,7 @@ import { createServeStatic } from "./static-ui";
 import { createEventsHub } from "./events-hub";
 import { createChatSpeak } from "./chat-speak";
 import { createBackgroundChat } from "./background-chat";
+import { createSelectedStatus } from "./providers-status";
 import { BadJsonError, bad, body, guard, guardBody, json, resolveRequestId, sse } from "./http";
 import { openDb, setSetting } from "./db";
 import { createSettings } from "./settings-store";
@@ -353,22 +354,8 @@ const routes: [string, RegExp, Route][] = [];
 const on = (method: string, path: string, h: Route) =>
   routes.push([method, new RegExp("^" + path.replace(/:[a-z]+/g, "([^/]+)") + "$"), h]);
 
-/** Seçili sağlayıcının durumu — sadece o yoklanır, diğerlerine hiç istek gitmez. */
-async function selectedStatus(timeoutMs = 1500) {
-  const cfg = getModelConfig(db);
-  const p = activeProvider(cfg);
-  if ("error" in p) return { id: cfg.provider, label: cfg.provider, up: false, models: [] as string[], error: p.error, remote: false };
-  if (p.id === "custom") {
-    // Uzak sağlayıcıyı arka planda yoklamayız (her açılışta dışarı istek atılmasın). Test Et ile denenir.
-    return { id: p.id, label: p.label, up: !!cfg.custom.model, models: cfg.custom.model ? [cfg.custom.model] : [], error: cfg.custom.model ? undefined : "Model adı girilmedi", remote: p.remote };
-  }
-  try {
-    const models = await listModels(p, timeoutMs);
-    return { id: p.id, label: p.label, up: true, models, error: models.length ? undefined : "Yüklü model yok", remote: false };
-  } catch (e) {
-    return { id: p.id, label: p.label, up: false, models: [] as string[], error: describeError(e), remote: false };
-  }
-}
+/* ---------- seçili sağlayıcı durumu (providers-status.ts) ---------- */
+const selectedStatus = createSelectedStatus({ db, getModelConfig, activeProvider, listModels, describeError });
 
 registerSystemRoutes(on, { version: VERSION, selectedStatus, ydotoolStatus, sec, json });
 

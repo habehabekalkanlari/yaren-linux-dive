@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { accessSync, constants, existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HELPERS_DIR, YDOTOOL_BIN } from "./config";
@@ -23,7 +23,96 @@ export async function run(cmd: string[], opts: { timeoutMs?: number; stdin?: str
   return { code, stdout, stderr };
 }
 
-export const which = (bin: string) => Bun.which(bin) !== null;
+/**
+ * PATH'te çalıştırılabilir ikili var mı? Bun.which sonucu süreç başına önbelleğe alır; testler PATH'i
+ * değiştirdiğinde eski sonuç dönerdi (sahte grim yerine gerçek grim çağrılabiliyordu). Bu yüzden PATH
+ * her sorguda yeniden taranır. Yol içeren adlar doğrudan kontrol edilir.
+ */
+export const which = (bin: string): boolean => {
+  if (!bin) return false;
+  if (bin.includes("/")) {
+    try {
+      accessSync(bin, constants.X_OK);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  for (const dir of (process.env.PATH || "").split(":")) {
+    if (!dir) continue;
+    try {
+      accessSync(join(dir, bin), constants.X_OK);
+      return true;
+    } catch { /* bu dizinde yok: sonraki */ }
+  }
+  return false;
+};
+
+/* ------------------------------ Hyprland ---
+ * Hyprland'de KDE araçları (kscreen-doctor, KWin betiği) yoktur: geometri ve ölçek `hyprctl -j monitors`,
+ * yakalama `grim` ile stdout'tan alınır. Hiçbir yerde "Hyprland olabilir" diye tahmin yürütülmez;
+ * yol yalnızca HYPRLAND_INSTANCE_SIGNATURE varken açılır, KDE/Wayland varsayılanı aynen kalır.
+ */
+
+/** Oturum Hyprland mi? (HYPRLAND_INSTANCE_SIGNATURE doluysa evet) */
+export function isHyprlandSession(env: Record<string, string | undefined> = process.env): boolean {
+  return (env.HYPRLAND_INSTANCE_SIGNATURE ?? "").trim() !== "";
+}
+
+/** Hyprland'de tek backend grim'dir; diğerlerinde eski sıra (portal → spectacle → grim). */
+export function defaultCaptureOrder(env: Record<string, string | undefined> = process.env): string[] {
+  return isHyprlandSession(env) ? ["grim"] : ["portal", "spectacle", "grim"];
+}
+
+export type HyprlandMonitor = { name: string; x: number; y: number; width: number; height: number; scale: number; focused: boolean };
+
+/** `hyprctl -j monitors` çıktısını ayrıştırır; kapalı/geçersiz monitörleri atar. Okunamazsa null. */
+export function parseHyprlandMonitors(stdout: string): HyprlandMonitor[] | null {
+  let arr: unknown;
+  try {
+    arr = JSON.parse(stdout);
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(arr)) return null;
+  const mons: HyprlandMonitor[] = [];
+  for (const raw of arr as Record<string, unknown>[]) {
+    if (!raw || typeof raw !== "object") continue;
+    if (raw.disabled === true) continue;
+    const width = Number(raw.width);
+    const height = Number(raw.height);
+    if (!(width > 0 && height > 0)) continue;
+    const scale = Number(raw.scale);
+    mons.push({
+      name: String(raw.name ?? ""),
+      x: Number(raw.x) || 0,
+      y: Number(raw.y) || 0,
+      width,
+      height,
+      scale: scale > 0 ? scale : 1,
+      focused: raw.focused === true,
+    });
+  }
+  return mons.length > 0 ? mons : null;
+}
+
+/** (0,0) monitörü (birincil) → odaklanmış → ilk. ydotool mutlak uzayı için 0,0 tercih edilir. */
+export function pickHyprlandMonitor(mons: HyprlandMonitor[] | null): HyprlandMonitor | null {
+  if (!mons || mons.length === 0) return null;
+  return mons.find((m) => m.x === 0 && m.y === 0) ?? mons.find((m) => m.focused) ?? mons[0];
+}
+
+/** Hyprland monitör listesi → seçilmiş monitör. hyprctl yoksa/başarısızsa null (uydurma yok). */
+async function hyprlandMonitor(): Promise<HyprlandMonitor | null> {
+  if (!isHyprlandSession()) return null;
+  try {
+    const r = await run(["hyprctl", "-j", "monitors"], { timeoutMs: 3000 });
+    if (r.code !== 0) return null;
+    return pickHyprlandMonitor(parseHyprlandMonitors(r.stdout));
+  } catch {
+    return null;
+  }
+}
 
 /* ------------------------------ Ekran geometrisi (otomatik okuma) ------------------------------ */
 
@@ -40,7 +129,7 @@ export type ScreenGeometry = {
   height: number;
   centerX: number;
   centerY: number;
-  source: "kscreen-doctor" | "fallback";
+  source: "kscreen-doctor" | "hyprctl" | "fallback";
 };
 
 function geoOf(width: number, height: number, ok: boolean, source: ScreenGeometry["source"]): ScreenGeometry {
@@ -77,6 +166,12 @@ export async function readScreenGeometry(): Promise<ScreenGeometry> {
   if (override !== undefined && override.trim() !== "") {
     const m = /^(\d+)x(\d+)$/i.exec(override.trim());
     if (m && Number(m[1]) > 0 && Number(m[2]) > 0) return geoOf(Number(m[1]), Number(m[2]), true, "kscreen-doctor");
+    return geoOf(FALLBACK_SCREEN.width, FALLBACK_SCREEN.height, false, "fallback");
+  }
+  if (isHyprlandSession()) {
+    // Hyprland'de kscreen-doctor yok; monitör geometrisi hyprctl'ten okunur. Okunamazsa fallback.
+    const m = await hyprlandMonitor();
+    if (m) return geoOf(m.width, m.height, true, "hyprctl");
     return geoOf(FALLBACK_SCREEN.width, FALLBACK_SCREEN.height, false, "fallback");
   }
   if (which("kscreen-doctor")) {
@@ -149,8 +244,35 @@ async function spectacleCapture(out: string): Promise<string> {
   return out;
 }
 
+/** Ham bayt okuma (PNG gibi ikili çıktılar metne çevrilip bozulmaz). */
+async function runBytes(cmd: string[], timeoutMs: number): Promise<{ code: number; stdout: Uint8Array; stderr: string }> {
+  // env AÇIKÇA geçirilir: Bun.spawn env verilmeden çağrıldığında süreç başlangıçtaki ortamı kullanıyor,
+  // yani değiştirilmiş PATH (testteki sahte grim, kullanıcının kendi derlemesi) görünmüyordu. run() ile aynı.
+  const proc = Bun.spawn(cmd, { stdout: "pipe", stderr: "pipe", env: { ...process.env } });
+  const timer = setTimeout(() => proc.kill(), timeoutMs);
+  try {
+    const [buf, err, code] = await Promise.all([
+      new Response(proc.stdout).arrayBuffer(),
+      new Response(proc.stderr).text(),
+      proc.exited,
+    ]);
+    return { code, stdout: new Uint8Array(buf), stderr: err };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function grimCapture(out: string): Promise<string> {
   if (!which("grim")) throw new Error("grim yok");
+  if (isHyprlandSession()) {
+    // Hyprland: geometri hyprctl'ten, görüntü grim'in stdout'undan (`-` = stdout, `-l 1` = tek kare).
+    const mon = await hyprlandMonitor();
+    const args = ["grim", ...(mon ? ["-o", mon.name] : []), "-t", "png", "-l", "1", "-"];
+    const r = await runBytes(args, 8_000);
+    if (r.code !== 0 || r.stdout.length === 0) throw new Error(`grim başarısız: ${r.stderr.slice(0, 200)}`);
+    writeFileSync(out, r.stdout);
+    return out;
+  }
   const r = await run(["grim", out], { timeoutMs: 8_000 });
   if (r.code !== 0 || !existsSync(out)) throw new Error(`grim başarısız: ${r.stderr.slice(0, 200)}`);
   return out;
@@ -178,7 +300,7 @@ export async function captureScreen(opts: { maxEdge?: number; order?: string[] }
   // ekran ölçeğiyle (KDE 1.25) karıştırılmaz. Görüntü px → mantıksal px agent.mapToScreen'de,
   // mantıksal → fiziksel (×1.25) runAction'da yapılır. İki oran birbirine karıştırılmaz.
   const maxEdge = Math.max(320, Math.min(opts.maxEdge ?? 1280, 2880));
-  const order = opts.order ?? (process.env.YAREN_CAPTURE_ORDER || "portal,spectacle,grim").split(",");
+  const order = opts.order ?? (process.env.YAREN_CAPTURE_ORDER || defaultCaptureOrder().join(",")).split(",");
   const tried: string[] = [];
   const tmpPng = join(tmpdir(), `yaren-shot-${process.pid}-${Date.now()}.png`);
   for (const backend of order) {
@@ -787,6 +909,11 @@ async function readActiveWindow(): Promise<ActiveWindow> {
 let scaleCache: { v: number; at: number } | null = null;
 export async function screenScale(): Promise<number> {
   if (process.env.YAREN_SCREEN_SCALE) return Number(process.env.YAREN_SCREEN_SCALE) || 1;
+  if (isHyprlandSession()) {
+    // Hyprland ölçeği monitörden okunur; KDE önbelleğine karışmaz, KDE aracı çağrılmaz.
+    const m = await hyprlandMonitor();
+    return m && m.scale > 0 ? m.scale : 1;
+  }
   if (scaleCache && Date.now() - scaleCache.at < 60_000) return scaleCache.v;
   let v = 1;
   if (which("kscreen-doctor")) {

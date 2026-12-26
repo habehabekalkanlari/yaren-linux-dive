@@ -74,6 +74,8 @@ import { registerTtsRoutes } from "./routes/tts";
 import { registerEventRoutes } from "./routes/events";
 import { registerVoiceRoutes } from "./routes/voice";
 import { registerChatRoutes } from "./routes/chat";
+import { registerVisionRoutes } from "./routes/vision";
+import { productionVisionDeps, runVision, visionRunning } from "./vision-run";
 
 const VERSION = "0.1.0";
 ensureDataDirs();
@@ -327,6 +329,18 @@ registerMemoryRoutes(on, { memory, json, bad, body });
 registerSnapRoutes(on, { snap, json, body });
 
 registerAgentRoutes(on, { agentTasks, briefing, sessions, json, bad, body });
+
+/* ---- vision (görsel döngü: kare → model → onay → girdi) ---- */
+{
+  const visionDeps = productionVisionDeps({ sec });
+  registerVisionRoutes(on, {
+    runVision: (o) => runVision(visionDeps, o),
+    running: visionRunning,
+    json,
+    bad,
+    body,
+  });
+}
 
 /* ---------- statik UI ---------- */
 const serveStatic = createServeStatic({ bad });

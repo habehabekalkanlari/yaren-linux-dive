@@ -503,7 +503,9 @@ export const SMOOTH_DELAY_MS = 15;
 export type InputPlan =
   | { kind: "move"; x: number; y: number; description: string }
   | { kind: "click"; button: Button; description: string }
-  | { kind: "type"; text: string; description: string };
+  | { kind: "type"; text: string; description: string }
+  // Kaydırma: yalnızca Hyprland sürücüsü uygular (`wlrctl pointer scroll`). ydotool tekerlek üretemez.
+  | { kind: "scroll"; dy: number; description: string };
 
 /**
  * Son bilinen imleç konumu — MANTIKSAL ekran pikseli (2304x1296).
@@ -540,11 +542,25 @@ export function planType(text: string): InputPlan {
   return { kind: "type", text, description: `Yaz: ${text.length} karakter` };
 }
 
+/**
+ * Kaydırma planı. `dy` PİKSELDIR (ekranda kaydırılacak mesafe; 100 px ≈ 1 wlrctl adımı).
+ * x,y verilirse önce imleç oraya taşınır (kaydırma imlecin altındaki yüzeye gider).
+ * KDE/ydotool yolunda kaydırma YOK; `execInput` bu planı görürse hiçbir şey uygulamadan reddeder.
+ */
+export function planScroll(dy: number, x?: number, y?: number): InputPlan[] {
+  const plans: InputPlan[] = [];
+  if (x !== undefined && y !== undefined) plans.push(planMouseMove(x, y));
+  const d = Math.round(dy);
+  plans.push({ kind: "scroll", dy: d, description: `Kaydır (${d} px)` });
+  return plans;
+}
+
 /** Planın audit/izin kartı için komut metni. */
 export function inputCommandText(p: InputPlan): string {
   if (p.kind === "move")
     return `${YDOTOOL_BIN} mousemove -x <dx> -y <dy> (göreli; hedef (${p.x}, ${p.y}), ${SMOOTH_STEPS} adım × ${SMOOTH_DELAY_MS} ms)`;
   if (p.kind === "click") return `${YDOTOOL_BIN} click ${BUTTON_CODE[p.button]}`;
+  if (p.kind === "scroll") return `wlrctl pointer scroll <${p.dy}px → adım> 0 (yalnız Hyprland)`;
   return `${YDOTOOL_BIN} type --key-delay 8 -- ${p.text}`;
 }
 
@@ -774,6 +790,11 @@ async function correctTo(
 }
 
 export async function execInput(plans: InputPlan[], opts: { signal?: AbortSignal; geometry?: ScreenGeometry; scale?: number } = {}) {
+  // ÖN KONTROL (atomik): ydotool tekerlek üretemez. Listede kaydırma varsa HİÇBİR plan uygulanmaz,
+  // yarım kalmış tıklama/yazma olmaz. Hyprland sürücüsü (`hypr-input.ts`) kaydırmayı wlrctl ile yapar.
+  if (plans.some((p) => p.kind === "scroll")) {
+    throw new Error("Kaydırma KDE/ydotool yolunda desteklenmiyor; hiçbir girdi uygulanmadı");
+  }
   const st = await ydotoolStatus();
   if (!st.ok) throw new Error(`${st.reason}. Çözüm: 'systemctl --user enable --now ydotool' ya da 'ydotoold &'`);
   const env = { YDOTOOL_SOCKET: st.socket };
@@ -795,6 +816,9 @@ export async function execInput(plans: InputPlan[], opts: { signal?: AbortSignal
     } else if (p.kind === "click") {
       const r = await run([YDOTOOL_BIN, "click", BUTTON_CODE[p.button]], { timeoutMs: 15_000, env });
       if (r.code !== 0) throw new Error(`ydotool hata (${r.code}): ${r.stderr.slice(0, 200)}`);
+    } else if (p.kind === "scroll") {
+      // Yukarıdaki ön kontrol bunu imkânsız kılar; yine de savunmacı: sessizce atlama yok.
+      throw new Error("Kaydırma KDE/ydotool yolunda desteklenmiyor");
     } else {
       const r = await run([YDOTOOL_BIN, "type", "--key-delay", "8", "--", p.text], { timeoutMs: 30_000, env });
       if (r.code !== 0) throw new Error(`ydotool hata (${r.code}): ${r.stderr.slice(0, 200)}`);

@@ -237,7 +237,7 @@ export type HyprInputOpts = {
 export async function hyprExecInput(plans: InputPlan[], opts: HyprInputOpts = {}): Promise<void> {
   if (!which("hyprctl")) throw new Error("hyprctl bulunamadı; Hyprland girdisi için hyprctl gerekli");
   const needs = new Set(plans.map((p) => p.kind));
-  if (needs.has("click") && !which("wlrctl")) throw new Error("wlrctl kurulu değil; tıklama için wlrctl gerekli");
+  if ((needs.has("click") || needs.has("scroll")) && !which("wlrctl")) throw new Error("wlrctl kurulu değil; tıklama için wlrctl gerekli");
   if (needs.has("type") && !which("wtype")) throw new Error("wtype kurulu değil; yazma için wtype gerekli");
   if (plans.length === 0) return;
 
@@ -272,6 +272,14 @@ export async function hyprExecInput(plans: InputPlan[], opts: HyprInputOpts = {}
         place = { x: now.x, y: now.y };
       }
       await borrowPointer(io, place, () => click(p.button), REST_MS);
+      continue;
+    }
+    if (p.kind === "scroll") {
+      // Kaydırma imlecin ALTINDAKİ yüzeye gider: arkada hareket planı varsa önce o uygulanır (yukarıda).
+      const steps = scrollSteps(p.dy);
+      if (steps === 0) throw new Error("Kaydırma mesafesi 0; kaydırma uygulanmadı");
+      const r = await run(["wlrctl", "pointer", "scroll", String(steps), "0"], { timeoutMs: 15_000 });
+      if (r.code !== 0) throw new Error(`wlrctl kaydıramadı (${r.code}): ${r.stderr.slice(0, 200)}`);
       continue;
     }
     // type: hedef pencere doğrulanmadan tek karakter gitmez.

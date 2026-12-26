@@ -14,7 +14,7 @@ import {
 } from "../src/hypr-input";
 import { inputDriver, runInput } from "../src/actions";
 import { hyprExecInput } from "../src/hypr-input";
-import { execInput, planClick, planMouseMove, planType, resetPointerPosition, type InputPlan } from "../src/desktop";
+import { execInput, planClick, planMouseMove, planScroll, planType, resetPointerPosition, type InputPlan } from "../src/desktop";
 
 /* ------------------------------ sahte ikililer ------------------------------ */
 
@@ -306,6 +306,11 @@ describe("Pointer.borrow: imleci ödünç al ve bıraktığı yere geri koy", ()
 /* ------------------------------ Hyprland girdi yolu ------------------------------ */
 
 describe("hyprExecInput: Hyprland sürücüsü (ydotool'a dokunmaz)", () => {
+  test("scroll yoksa wlrctl'e dokunulmaz (gereksiz araç çağrısı yok)", async () => {
+    await hyprExecInput([planType("a")], {});
+    expect(callsOf(f.log).some((c) => c.includes("pointer scroll"))).toBe(false);
+  });
+
   test("move planı: fiziksel (1920,1080) → mantıksal hl.dsp.cursor.move(960, 540)", async () => {
     await hyprExecInput([planMouseMove(1920, 1080)], {});
     const calls = callsOf(f.log);
@@ -358,7 +363,20 @@ describe("hyprExecInput: Hyprland sürücüsü (ydotool'a dokunmaz)", () => {
     expect(callsOf(f.log).some((c) => c.startsWith("wtype"))).toBe(false);
   });
 
-  test("wlrctl yoksa net hata verir (sessiz başarısızlık yok)", async () => {
+  test("scroll: wlrctl pointer scroll ile uygulanır (dy/100 adım, yön korunur)", async () => {
+    await hyprExecInput(planScroll(-250), {});
+    const calls = callsOf(f.log);
+    expect(calls).toContain("wlrctl pointer scroll -3 0");
+    expect(calls.some((c) => c.startsWith("ydotool"))).toBe(false);
+  });
+
+  test("scroll: dy 0 ise uygulanmaz ve sessiz geçilmez (net hata)", async () => {
+    const zero: InputPlan = { kind: "scroll", dy: 0, description: "Kaydır (0 px)" };
+    await expect(hyprExecInput([zero], {})).rejects.toThrow(/mesafe/i);
+    expect(callsOf(f.log).some((c) => c.includes("pointer scroll"))).toBe(false);
+  });
+
+  test("wrlctl yoksa net hata verir (sessiz başarısızlık yok)", async () => {
     const empty = mkdtempSync(join(tmpdir(), "yaren-nowlr-"));
     writeFileSync(join(empty, "hyprctl"), readFileSync(join(f.dir, "hyprctl")));
     chmodSync(join(empty, "hyprctl"), 0o755);
@@ -435,5 +453,19 @@ describe("KDE/ydotool yolu bozulmadı", () => {
     const calls = callsOf(f.log);
     expect(calls.some((c) => c.startsWith("hyprctl"))).toBe(false);
     expect(calls.some((c) => c.startsWith("ydotool mousemove"))).toBe(true);
+  });
+
+  test("scroll KDE yolunda DESTEKLENMİYOR: hiçbir plan uygulanmadan atomik reddedilir", async () => {
+    const ydo = join(f.dir, "sock");
+    writeFileSync(ydo, "");
+    process.env.YAREN_YDOTOOL_BIN = join(f.dir, "ydotool");
+    process.env.YDOTOOL_SOCKET = ydo;
+    process.env.YAREN_SCREEN_SCALE = "1.25";
+    process.env.YAREN_CURSOR_FEEDBACK = "0";
+    const before = callsOf(f.log).length;
+    // Listede önce bir move var: atomik olmasa move uygulanırdı.
+    const plans: InputPlan[] = [planMouseMove(1440, 810), ...planScroll(-200)];
+    await expect(execInput(plans, {})).rejects.toThrow(/desteklenmiyor/i);
+    expect(callsOf(f.log).slice(before)).toEqual([]); // tek çağrı bile yok
   });
 });

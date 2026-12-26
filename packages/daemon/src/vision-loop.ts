@@ -20,6 +20,8 @@ export const GRID_MAX = 1000;
 export const DEFAULT_MAX_ROUNDS = 20;
 /** Üst üste kaç başarısız adımdan sonra durulur. */
 export const MAX_FAILED_STEPS = 3;
+/** Onay beklerken ekran üst üste bu kadar değişirse döngü durur (adım asla replay edilmez). */
+export const MAX_STALE = 3;
 /** Yazma metninin üst sınırı (şişmiş/kötü niyetli plana karşı). */
 export const MAX_TYPE_LENGTH = 5000;
 /** Kaydırma mesafesi sınırı (piksel). */
@@ -46,7 +48,8 @@ export type VisionResult = {
     | "invalid_plan"
     | "capture_failed"
     | "model_error"
-    | "user_control";
+    | "user_control"
+    | "screen_changed";
   rounds: number;
   message: string;
   answer?: string;
@@ -156,6 +159,13 @@ export type VisionLoopOpts = {
   approve?: (step: VisionStep) => Promise<boolean>;
   /** Adımı uygular (üretimde actions.ts:runInput → hypr-input / execInput). */
   apply: (plans: InputPlan[], step: VisionStep) => Promise<void>;
+  /**
+   * Onaydan SONRA ekran hâlâ aynı mı? Verilirse her onaylanan adım için yeni kare alınır ve
+   * karşılaştırılır (`screen-diff:compareFrames` üretim bağlamasında, testte sahte).
+   * Verilmezse karşılaştırma yapılmaz (eski davranış).
+   * Değişmişse adım UYGULANMAZ, tur yeni kareyle sürer; üst üste `MAX_STALE` kez değişirse durulur.
+   */
+  sameScreen?: (prev: VisionFrame, next: VisionFrame) => boolean | Promise<boolean>;
   /** Tur ilerlemesi için gözlemci (UI/audit). */
   onStep?: (e: { round: number; step: VisionStep; trail: string[] }) => void;
 };
@@ -178,6 +188,7 @@ export async function visionLoop(opts: VisionLoopOpts): Promise<VisionResult> {
 
   const seen = new Map<string, number>(); // adım → kaçıncı kez görüldü
   let failures = 0;
+  let stale = 0; // onay beklerken ekranın art arda değişme sayısı
   let corrections = 0;
   let rounds = 0;
 
@@ -245,7 +256,35 @@ export async function visionLoop(opts: VisionLoopOpts): Promise<VisionResult> {
     }
     if (!approved) return { ...base, rounds, ok: false, reason: "denied", message: "Kullanıcı adımı onaylamadı" };
 
-    // 7) Uygula.
+    // 7) Onaydan sonra ekran değişti mi? Değiştiyse adım UYGULANMAZ (bayat koordinat = yanlış tıklama).
+    //    Adım atılır, döngü yeni kareyle sürer; `seen` temizlenir çünkü dünya gerçekten değişti.
+    if (opts.sameScreen) {
+      let now: VisionFrame;
+      try {
+        now = await opts.capture();
+      } catch (e) {
+        return { ...base, rounds, ok: false, reason: "capture_failed", message: `Ekran alınamadı: ${(e as Error).message}` };
+      }
+      let same = false;
+      try {
+        same = await opts.sameScreen(frame, now);
+      } catch (e) {
+        return { ...base, rounds, ok: false, reason: "capture_failed", message: `Kare karşılaştırılamadı: ${(e as Error).message}` };
+      }
+      if (!same) {
+        stale++;
+        seen.clear();
+        trail.push(`${rounds}: ekran değişti — adım uygulanmadı`);
+        opts.onStep?.({ round: rounds, step, trail: [...trail] });
+        if (stale >= MAX_STALE) {
+          return { ...base, rounds, ok: false, reason: "screen_changed", message: "Ekran onay beklerken sürekli değişti; adım uygulanmadı" };
+        }
+        continue;
+      }
+      stale = 0;
+    }
+
+    // 8) Uygula.
     try {
       await opts.apply(stepPlans(step, { bounds: opts.bounds, scale: opts.scale }), step);
     } catch (e) {

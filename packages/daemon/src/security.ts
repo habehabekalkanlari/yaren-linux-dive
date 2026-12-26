@@ -16,7 +16,7 @@ export const MODE_LABEL: Record<Mode, string> = {
   accept_all: "Hepsini kabul et",
 };
 
-export type ActionKind = "click" | "type" | "exec" | "file_write" | "mcp" | "mouse_move" | "info";
+export type ActionKind = "click" | "type" | "scroll" | "exec" | "file_write" | "mcp" | "mouse_move" | "info";
 
 /** Varsayılan DENY — hiçbir mod bunları açamaz. Veri dizini (API anahtarı .env, dive.db) dahil. */
 const DENY_DIRS = [...[".config", ".ssh", ".gnupg"].map((d) => join(HOME_DIR, d)), DATA_DIR];
@@ -118,6 +118,8 @@ export class Security {
   needsCard(action: ActionKind, detail: string): boolean {
     const m = this.mode;
     if (action === "mouse_move") return false; // zararsız konumlandırma; yine de canlı mod şartı var
+    // Vision döngüsünün kaydırma adımı: geri alınabilir ama ekranı kaydırır → her modda sorulur.
+    if (action === "scroll") return true;
     if (DANGER.test(detail)) return true;
     const risk = classifyActionRisk({
       action,
@@ -141,12 +143,18 @@ export class Security {
     session?: string | null;
     signal?: AbortSignal;
     risk?: ActionRiskTier;
+    /**
+     * Kartı moddan BAĞIMSIZ zorunlu kıl (accept_all dahil). Vision döngüsü her adım için bunu kullanır:
+     * model kaynaklı girdi mod ayarına bakmadan her zaman kullanıcıya sorulur.
+     * Verilmezse eski davranış birebir aynı kalır.
+     */
+    force?: boolean;
   }): Promise<Decision> {
     const detail = redact(opts.detail);
     const id = crypto.randomUUID();
     const now = Date.now();
     const mode = this.mode;
-    const forced = opts.risk === "forbidden" || opts.risk === "consequential";
+    const forced = opts.force === true || opts.risk === "forbidden" || opts.risk === "consequential";
     if (!forced && !this.needsCard(opts.action, opts.detail)) {
       this.db.run(
         "INSERT INTO permissions(id, session_id, action, summary, detail, decision, mode, created_at, decided_at) VALUES(?,?,?,?,?,?,?,?,?)",

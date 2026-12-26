@@ -2,7 +2,7 @@ import { accessSync, constants, existsSync, readFileSync, unlinkSync, writeFileS
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HELPERS_DIR, YDOTOOL_BIN } from "./config";
-import { decideFrame, type RawFrame, type Rect } from "./screen-diff";
+import { compareFrames, decideFrame, type RawFrame, type Rect } from "./screen-diff";
 
 /** Wayland gerçeği: X11 API yok. Ekran = portal → spectacle → grim. Girdi = ydotool. Pencere = KWin betiği. */
 
@@ -375,6 +375,47 @@ async function decodeCaptureToRaw(cap: Capture): Promise<RawFrame | null> {
   } finally {
     for (const p of [src, rawPath]) if (existsSync(p)) try { unlinkSync(p); } catch { /* geçici dosya zaten silinmiş olabilir */ }
   }
+}
+
+/** Model için hazırlanmış kare (vision döngüsünün `VisionFrame` sözleşmesiyle aynı alanlar). */
+export type ScreenFrame = { base64: string; mime: string; width: number; height: number };
+
+/** Base64 kareyi ham RGB'ye çözer. ffmpeg yoksa/çözülemezse null — uydurma yok. */
+async function decodeFrameToRaw(frame: ScreenFrame): Promise<RawFrame | null> {
+  if (!which("ffmpeg")) return null;
+  const w = Math.round(frame.width);
+  const h = Math.round(frame.height);
+  if (!(w > 0 && h > 0)) return null;
+  const ext = frame.mime === "image/png" ? "png" : "jpg";
+  const base = tempBase("yaren-same");
+  const src = `${base}.${ext}`;
+  const rawPath = `${base}.rgb`;
+  try {
+    writeFileSync(src, Buffer.from(frame.base64, "base64"));
+    const r = await run(["ffmpeg", "-v", "error", "-y", "-i", src, "-f", "rawvideo", "-pix_fmt", "rgb24", rawPath], { timeoutMs: 8000 });
+    if (r.code !== 0 || !existsSync(rawPath)) return null;
+    const data = new Uint8Array(readFileSync(rawPath));
+    if (data.length !== w * h * 3) return null;
+    return { width: w, height: h, channels: 3, data };
+  } catch {
+    return null;
+  } finally {
+    for (const p of [src, rawPath]) if (existsSync(p)) try { unlinkSync(p); } catch { /* geçici dosya silinmiş olabilir */ }
+  }
+}
+
+/**
+ * Onay beklerken ekran değişti mi? (vision döngüsüne `sameScreen` olarak enjekte edilir)
+ * `true` = ekran aynı, adım güvenle uygulanabilir.
+ * `false` = değişmiş VEYA karşılaştırma yapılamadı → GÜVENLİ TARAF: adım uygulanmaz.
+ */
+export async function sameScreen(prev: ScreenFrame, next: ScreenFrame): Promise<boolean> {
+  if (!prev?.base64 || !next?.base64) return false;
+  if (prev.base64 === next.base64 && prev.width === next.width && prev.height === next.height) return true; // hızlı yol
+  const a = await decodeFrameToRaw(prev);
+  const b = await decodeFrameToRaw(next);
+  if (!a || !b) return false; // çözülemedi → aynı sayma, adımı uygulama
+  return !compareFrames(a, b).changed;
 }
 
 async function cropCapture(cap: Capture, rect: Rect): Promise<Capture | null> {

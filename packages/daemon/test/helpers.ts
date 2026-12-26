@@ -39,22 +39,28 @@ export async function startDaemon(opts: { port: number; providerPorts: [number, 
   // Worktree kökü veri dizininin DIŞINDA (gerçek kurulumdaki ~/Yaren-Worktrees gibi).
   // Veri dizini (.env, dive.db) ajan yazmalarına kapalıdır.
   const worktreeRoot = opts.env?.YAREN_WORKTREE_ROOT ?? mkdtempSync(join(tmpdir(), "yaren-wt-"));
+  // Test izolasyonu: daemon çalıştığı makinenin masaüstü oturumunu MİRAS ALMAZ.
+  // (Geliştirme makinesi Hyprland ise HYPRLAND_INSTANCE_SIGNATURE miras alınır, sürücü seçimi sessizce
+  //  hyprctl'e kayar ve ydotool çağrıları hiç üretilmez.) Yalnızca test açıkça verirse kalır.
+  const env: Record<string, string> = {
+    ...process.env,
+    YAREN_PORT: String(opts.port),
+    YAREN_DATA_DIR: data,
+    YAREN_WORKTREE_ROOT: worktreeRoot,
+    YAREN_PROVIDER_PORTS: opts.providerPorts.join(","),
+    // Testlerde otomatik Piper konuşması kapalı (gerçek ses çıkmaz; tts.test.ts kendi sahte binlerini kullanır)
+    YAREN_TTS: "0",
+    // Testlerde gerçek Seda/Earlybird modeli ısıtılmasın; ısınma testleri açıkça açar
+    YAREN_VOICE_PREWARM: "0",
+    ...opts.env,
+  };
+  // Masaüstü oturumu sızdırmaz: yalnızca test açıkça verdiyse Hyprland sayılır.
+  if (!opts.env?.HYPRLAND_INSTANCE_SIGNATURE) delete env.HYPRLAND_INSTANCE_SIGNATURE;
   const proc = Bun.spawn(["bun", join(ROOT, "packages/daemon/src/server.ts")], {
     cwd: ROOT,
     stdout: "pipe",
     stderr: "pipe",
-    env: {
-      ...process.env,
-      YAREN_PORT: String(opts.port),
-      YAREN_DATA_DIR: data,
-      YAREN_WORKTREE_ROOT: worktreeRoot,
-      YAREN_PROVIDER_PORTS: opts.providerPorts.join(","),
-      // Testlerde otomatik Piper konuşması kapalı (gerçek ses çıkmaz; tts.test.ts kendi sahte binlerini kullanır)
-      YAREN_TTS: "0",
-      // Testlerde gerçek Seda/Earlybird modeli ısıtılmasın; ısınma testleri açıkça açar
-      YAREN_VOICE_PREWARM: "0",
-      ...opts.env,
-    },
+    env,
   });
   const base = `http://127.0.0.1:${opts.port}`;
   const origin = new URL(base).origin;

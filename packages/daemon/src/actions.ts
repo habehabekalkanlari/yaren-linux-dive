@@ -8,6 +8,7 @@ import { taskPlanMessage, validateTaskSteps, type TaskServiceLike, type TaskStep
 import {
   execInput,
   inputCommandText,
+  isHyprlandSession,
   logicalToPhysical,
   planClick,
   planMouseMove,
@@ -18,6 +19,7 @@ import {
   type InputPlan,
   type ScreenGeometry,
 } from "./desktop";
+import { hyprExecInput } from "./hypr-input";
 import { callTool } from "./mcp";
 import type { Proposals } from "./proposals";
 import { sandboxExec } from "./sandbox";
@@ -133,6 +135,41 @@ export function validateAction(raw: any): Action | null {
 const str = (v: unknown) => (typeof v === "string" ? v.slice(0, 200) : undefined);
 /** Model koordinat uzayını açıkça yazmadıysa MANTIKSAL kabul edilir (tek kaynak; çift çeviri yok). */
 const coordSpace = (v: unknown): CoordSpace => (v === "image" ? "image" : "logical");
+
+/** Girdi sürücüsü: Hyprland mı, KDE/ydotool mi? Tek karar noktası — testten enjekte edilebilir. */
+export type InputDriver = "hyprland" | "ydotool";
+export function inputDriver(
+  env: Record<string, string | undefined> = process.env,
+  hyprland: (env?: Record<string, string | undefined>) => boolean = isHyprlandSession,
+): InputDriver {
+  return hyprland(env) ? "hyprland" : "ydotool";
+}
+
+/**
+ * Plan listesini seçilen sürücüye verir.
+ *  - Hyprland: hyprctl dispatch / wlrctl / wtype (mantıksal px, ydotool'a dokunulmaz)
+ *  - Diğerleri (KDE): mevcut execInput — ydotool göreli hareket + KWin imleç geri beslemesi, AYNEN korunur.
+ */
+export async function runInput(
+  plans: InputPlan[],
+  opts: {
+    signal?: AbortSignal;
+    geometry?: ScreenGeometry;
+    scale?: number;
+    expectTarget?: string;
+    env?: Record<string, string | undefined>;
+    /** Test kancası: seçilen sürücüyü gözlemlemek için. */
+    execute?: { hyprland: typeof hyprExecInput; ydotool: typeof execInput };
+    hyprland?: (env?: Record<string, string | undefined>) => boolean;
+  } = {},
+): Promise<void> {
+  const exec = opts.execute ?? { hyprland: hyprExecInput, ydotool: execInput };
+  if (inputDriver(opts.env, opts.hyprland) === "hyprland") {
+    await exec.hyprland(plans, { signal: opts.signal, scale: opts.scale, expectTarget: opts.expectTarget });
+    return;
+  }
+  await exec.ydotool(plans, { signal: opts.signal, geometry: opts.geometry, scale: opts.scale });
+}
 
 function inputPlans(a: Action): InputPlan[] {
   if (a.action === "mouse_move") {
@@ -350,7 +387,7 @@ export async function runAction(a: Action, ctx: ActionCtx): Promise<ActionResult
   try {
     let output = "";
     if (plans.length) {
-      await execInput(plans, { signal: ctx.signal, geometry: geo, scale }); // yumuşak fare: 20 adım × 15 ms, adım başı ayrı ydotool
+      await runInput(plans, { signal: ctx.signal, geometry: geo, scale, expectTarget: "target" in a ? a.target : undefined });
       output = plans.map((p) => p.description).join(" → ");
     } else if (a.action === "exec") {
       const cwd = ctx.cwd ?? process.env.HOME!;

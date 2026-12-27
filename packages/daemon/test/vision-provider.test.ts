@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+  DEFAULT_ASK_TIMEOUT_MS,
   GOOGLE_BASE,
   GOOGLE_MODEL,
   VISION_KEY_ENVS,
@@ -43,7 +44,7 @@ describe("visionProvider: sabitler ve köken kilidi", () => {
     expect(r.provider.base).toBe(GOOGLE_BASE);
     expect(r.provider.model).toBe(GOOGLE_MODEL);
     expect(GOOGLE_BASE).toBe("https://generativelanguage.googleapis.com/v1beta/openai");
-    expect(GOOGLE_MODEL).toBe("gemini-flash-latest");
+    expect(GOOGLE_MODEL).toBe("gemini-flash-lite-latest");
     expect(r.provider.headers().authorization).toBe("Bearer k");
   });
 
@@ -92,6 +93,26 @@ describe("askVision: OpenAI-uyumlu chat completions", () => {
       const content = sent.body.messages[0].content;
       expect(content[0]).toMatchObject({ type: "text", text: "hedef" });
       expect(content[1].image_url.url).toBe("data:image/png;base64,QUJD");
+      // Gemini OpenAI-uyumlu katmanı reasoning_effort kabul eder: düşük tutulur (hız + maliyet).
+      expect(sent.body.reasoning_effort).toBe("low");
+    } finally {
+      f.server.stop(true);
+    }
+  });
+
+  test("varsayılan zaman aşımı 120 sn", () => {
+    expect(DEFAULT_ASK_TIMEOUT_MS).toBe(120_000);
+  });
+
+  test("verilen zaman aşımı uygulanır (yavaş yanıt iptal edilir)", async () => {
+    const f = fakeGoogle(async () => {
+      await Bun.sleep(300);
+      return jsonRes({ choices: [{ message: { content: '{"action":"done"}' } }] });
+    });
+    try {
+      const r = visionProvider({ GOOGLE_API_KEY: "k", YAREN_VISION_BASE: f.base });
+      if (!r.ok) throw new Error(r.error);
+      await expect(askVision(r.provider, { prompt: "p", image: "QQ==", mime: "image/png" }, { timeoutMs: 50 })).rejects.toThrow(/zaman aşımı/);
     } finally {
       f.server.stop(true);
     }

@@ -12,6 +12,7 @@ import {
   captureScreenForModel,
   isHyprlandSession,
   sameScreen as sameScreenImpl,
+  sameScreenRegion,
   screenScale,
   type Capture,
   type ModelCapture,
@@ -31,8 +32,12 @@ export type RunVisionDeps = {
   provider: () => { ok: true; provider: VisionProvider } | { ok: false; error: string };
   /** Ekran karesi. `unchanged` gelirse model çağrılmaz (aynı kareyi tekrar sormak anlamsız). */
   capture: (opts?: { signal?: AbortSignal }) => Promise<CapturedFrame>;
-  /** Kare karşılaştırması (üretimde desktop.ts:sameScreen — çözülemezse false). */
-  sameScreen: (prev: CapturedFrame, next: CapturedFrame) => Promise<boolean>;
+  /**
+   * Kare karşılaştırması (üretimde desktop.ts:sameScreen — çözülemezse false).
+   * `region` verilirse YALNIZ o bölge karşılaştırılır (hedef noktası olan adımlar);
+   * verilmezse bütün ekran (hedef noktası olmayan adımlar, ör. type).
+   */
+  sameScreen: (prev: CapturedFrame, next: CapturedFrame, region?: RegionRect) => Promise<boolean>;
   /** Model çağrısı (testte sahte). */
   ask?: typeof askVision;
   /** Girdi uygulama (üretimde actions.ts:runInput). */
@@ -46,6 +51,56 @@ export type RunVisionDeps = {
 };
 
 export type RunVisionOpts = { goal: string; session?: string | null; signal?: AbortSignal };
+
+/** Fiziksel piksel dikdörtgeni (yakalanan karenin koordinat uzayı). */
+export type RegionRect = { x: number; y: number; w: number; h: number };
+
+/**
+ * Adımın hedef noktasını FİZİKSEL piksel + koruma bölgesi olarak döner.
+ * Hedef noktası yoksa (type / done) `null` → bütün ekran koruması kullanılır.
+ */
+export function stepRegion(
+  step: VisionStep,
+  opts: { bounds: Bounds; scale: number; size?: number },
+): { point: { x: number; y: number }; region: RegionRect } | null {
+  const plans = stepPlans(step, { bounds: opts.bounds, scale: opts.scale });
+  const plan = plans.find((p) => p.kind === "move") ?? plans.find((p) => p.kind === "click");
+  if (!plan || (plan.kind !== "move" && plan.kind !== "click")) return null;
+  const x = "x" in plan ? plan.x : null;
+  const y = "y" in plan ? plan.y : null;
+  if (x === null || y === null) return null;
+  const size = opts.size ?? 320;
+  const half = Math.round(size / 2);
+  return { point: { x, y }, region: { x: x - half, y: y - half, w: size, h: size } };
+}
+
+/**
+ * FİZİKSEL piksel bölgesini kare (model görüntüsü) piksel uzayına çevirir.
+ *
+ * `stepRegion` plan koordinatıyla (fiziksel px) çalışır, ama `sameScreenRegion` karşılaştırmayı
+ * yakalanan kare üzerinde yapar — kare küçültülmüş olabilir (ör. 4096 → 1280). Oranı
+ * "kare genişliği / fiziksel ekran genişliği" olarak çıkarırız; bölge kare dışına taşarsa kırpılır.
+ * Kare boyutu yoksa/bölge kareyle kesişmiyorsa `null` — uydurma bölge üretilmez.
+ */
+export function frameRegion(
+  region: RegionRect,
+  opts: { bounds: Bounds; scale: number; frame: { width: number; height: number } },
+): RegionRect | null {
+  const s = opts.scale > 0 ? opts.scale : 1;
+  const physW = opts.bounds.width * s;
+  const physH = opts.bounds.height * s;
+  const fw = Math.round(opts.frame.width);
+  const fh = Math.round(opts.frame.height);
+  if (!(physW > 0 && physH > 0 && fw > 0 && fh > 0)) return null;
+  const rx = fw / physW;
+  const ry = fh / physH;
+  const x0 = Math.max(0, Math.round((region.x - opts.bounds.x) * rx));
+  const y0 = Math.max(0, Math.round((region.y - opts.bounds.y) * ry));
+  const x1 = Math.min(fw, Math.round((region.x - opts.bounds.x + region.w) * rx));
+  const y1 = Math.min(fh, Math.round((region.y - opts.bounds.y + region.h) * ry));
+  if (!(x1 > x0 && y1 > y0)) return null; // bölge kareyle kesişmiyor
+  return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+}
 
 export type VisionRunResult =
   | { ok: true; result: VisionResult; applied: number; cards: number }
@@ -117,7 +172,17 @@ export async function runVision(deps: RunVisionDeps, opts: RunVisionOpts): Promi
       ask: async (req) => ask(p.provider, req, { signal: opts.signal }),
       approve,
       // Onaydan sonra ANLIK kare karşılaştırması: koordinat bayatlamışsa adım uygulanmaz.
-      sameScreen: (prev, next) => deps.sameScreen(prev as CapturedFrame, next as CapturedFrame),
+      // Hedef noktası olan adımda yalnız çevresindeki bölge, yoksa bütün ekran karşılaştırılır.
+      sameScreen: async (prev, next, step) => {
+        const sr = step ? stepRegion(step, { bounds, scale }) : null;
+        // Fiziksel bölgeyi karşılaştırılacak KARE pikseline çevir; çevrilemezse bütün ekran.
+        const region = sr ? frameRegion(sr.region, { bounds, scale, frame: next }) : null;
+        try {
+          return await deps.sameScreen(prev as CapturedFrame, next as CapturedFrame, region ?? undefined);
+        } catch {
+          return false; // karşılaştırılamadı → güvenli taraf: adım uygulanmaz
+        }
+      },
       apply: async (plans) => {
         // `expectTarget` YALNIZ yazma planında verilir; click/scroll hedef pencereye bağlı değildir.
         const wantsType = plans.some((p) => p.kind === "type");
@@ -198,7 +263,8 @@ export function productionVisionDeps(
     sec: opts.sec,
     provider: () => visionProvider(process.env),
     capture: (o) => captureForVision((x) => capture(x), { maxEdge: 1568, signal: o?.signal }),
-    sameScreen: (prev, next) => same(prev, next),
+    sameScreen: (prev, next, region) =>
+      region ? sameScreenRegion(prev, next, region) : same(prev, next),
     target,
     bounds: async () => (await hyprMonitorBounds())?.bounds ?? FALLBACK_BOUNDS,
     scale: async () => (await hyprMonitorBounds())?.scale ?? screenScale(),

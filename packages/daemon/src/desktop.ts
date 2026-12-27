@@ -2,7 +2,7 @@ import { accessSync, constants, existsSync, readFileSync, unlinkSync, writeFileS
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HELPERS_DIR, YDOTOOL_BIN } from "./config";
-import { compareFrames, decideFrame, type RawFrame, type Rect } from "./screen-diff";
+import { BLOCK_SIZE, compareFrames, decideFrame, type RawFrame, type Rect } from "./screen-diff";
 
 /** Wayland gerçeği: X11 API yok. Ekran = portal → spectacle → grim. Girdi = ydotool. Pencere = KWin betiği. */
 
@@ -392,7 +392,9 @@ async function decodeFrameToRaw(frame: ScreenFrame): Promise<RawFrame | null> {
   const rawPath = `${base}.rgb`;
   try {
     writeFileSync(src, Buffer.from(frame.base64, "base64"));
-    const r = await run(["ffmpeg", "-v", "error", "-y", "-i", src, "-f", "rawvideo", "-pix_fmt", "rgb24", rawPath], { timeoutMs: 8000 });
+    // Çözülen görüntünün gerçek boyutu (JPEG) bildirilen frame.width/height'tan farklı olabilir;
+    // -vf scale ile çıktı her zaman bildirilen boyuta getirilir (aksi hâlde 6493^kare null döner, koruma hep false olur).
+    const r = await run(["ffmpeg", "-v", "error", "-y", "-i", src, "-f", "rawvideo", "-pix_fmt", "rgb24", "-vf", `scale=${w}:${h}`, rawPath], { timeoutMs: 8000 });
     if (r.code !== 0 || !existsSync(rawPath)) return null;
     const data = new Uint8Array(readFileSync(rawPath));
     if (data.length !== w * h * 3) return null;
@@ -405,17 +407,160 @@ async function decodeFrameToRaw(frame: ScreenFrame): Promise<RawFrame | null> {
 }
 
 /**
+ * `sameScreen` eşiği: değişen blok oranı bu değerin altındaysa ekran "aynı" sayılır.
+ * Küçük bölgesel kıpırtılar (imleç, imleç yanıp sönmesi, saat saniyesi) yazma adımını engellememeli;
+ * geniş değişim (pencere açıldı/başka sayfa) eşiği aşar ve adım uygulanmaz.
+ */
+export const SAME_SCREEN_MAX_CHANGED_RATIO = 0.05;
+
+/** `[vision-guard]` karar satırı: her sameScreen / sameScreenRegion çağrısı tek satır basar. */
+function logVisionGuard(opts: {
+  frame: { width: number; height: number };
+  region: Rect;
+  changedBlocks: number;
+  totalBlocks: number;
+  threshold: number;
+  same: boolean;
+}) {
+  const ratio = opts.totalBlocks > 0 ? opts.changedBlocks / opts.totalBlocks : 0;
+  console.log(
+    `[vision-guard] frame=${opts.frame.width}x${opts.frame.height} region=${opts.region.x},${opts.region.y},${opts.region.w},${opts.region.h} ${opts.changedBlocks}/${opts.totalBlocks} ${ratio} ${opts.threshold} ${opts.same}`
+  );
+}
+
+/** Tam ekranın blok sayısı (hızlı yol logu için). */
+function frameBlockCount(frame: ScreenFrame): number {
+  const w = Math.round(frame.width);
+  const h = Math.round(frame.height);
+  if (!(w > 0 && h > 0)) return 0;
+  return Math.ceil(w / BLOCK_SIZE) * Math.ceil(h / BLOCK_SIZE);
+}
+
+/**
  * Onay beklerken ekran değişti mi? (vision döngüsüne `sameScreen` olarak enjekte edilir)
- * `true` = ekran aynı, adım güvenle uygulanabilir.
- * `false` = değişmiş VEYA karşılaştırma yapılamadı → GÜVENLİ TARAF: adım uygulanmaz.
+ * `true` = ekran aynı sayılır (değişen blok oranı ≤ %5), adım güvenle uygulanabilir.
+ * `false` = eşiği aşan değişim VEYA karşılaştırma yapılamadı → GÜVENLİ TARAF: adım uygulanmaz.
  */
 export async function sameScreen(prev: ScreenFrame, next: ScreenFrame): Promise<boolean> {
-  if (!prev?.base64 || !next?.base64) return false;
-  if (prev.base64 === next.base64 && prev.width === next.width && prev.height === next.height) return true; // hızlı yol
+  const frame = { width: prev?.width ?? 0, height: prev?.height ?? 0 };
+  const region = { x: 0, y: 0, w: Math.round(frame.width), h: Math.round(frame.height) };
+  const log = (changedBlocks: number, totalBlocks: number, same: boolean) =>
+    logVisionGuard({
+      frame,
+      region,
+      changedBlocks,
+      totalBlocks,
+      threshold: SAME_SCREEN_MAX_CHANGED_RATIO,
+      same,
+    });
+
+  if (!prev?.base64 || !next?.base64) {
+    log(0, 0, false);
+    return false;
+  }
+  if (prev.base64 === next.base64 && prev.width === next.width && prev.height === next.height) {
+    log(0, frameBlockCount(prev), true); // hızlı yol
+    return true;
+  }
   const a = await decodeFrameToRaw(prev);
   const b = await decodeFrameToRaw(next);
-  if (!a || !b) return false; // çözülemedi → aynı sayma, adımı uygulama
-  return !compareFrames(a, b).changed;
+  if (!a || !b) {
+    log(0, 0, false); // çözülemedi → aynı sayma, adımı uygulama
+    return false;
+  }
+  const diff = compareFrames(a, b);
+  if (diff.totalBlocks <= 0) {
+    log(diff.changedBlocks, diff.totalBlocks, false);
+    return false;
+  }
+  // Eşik DAHİL: %5'lik değişim hâlâ "aynı ekran" (kenar bloğu yuvarlaması adımı bloklamasın).
+  const same = diff.changedBlocks / diff.totalBlocks <= SAME_SCREEN_MAX_CHANGED_RATIO;
+  log(diff.changedBlocks, diff.totalBlocks, same);
+  return same;
+}
+
+/**
+ * Hedef bölge korumasında kullanılan kare kenarı (FİZİKSEL piksel).
+ * Tıklama/yazma noktasının çevresindeki 320x320'lik alan karşılaştırılır: ekranın geri kalanı
+ * (saat, bildirim, başka pencere) değişse bile adım bloklanmaz; hedefin üstü değişirse bloklanır.
+ */
+export const SAME_SCREEN_REGION_SIZE = 320;
+
+/** Ham kareden (satır satır, sıkıştırmasız) bir bölgeyi kırpar; tamamen dışındaysa null. */
+export function cropRawRegion(raw: RawFrame, region: Rect): RawFrame | null {
+  const ch = raw.channels ?? 3;
+  const x0 = Math.max(0, Math.floor(region.x));
+  const y0 = Math.max(0, Math.floor(region.y));
+  const x1 = Math.min(raw.width, Math.floor(region.x + region.w));
+  const y1 = Math.min(raw.height, Math.floor(region.y + region.h));
+  if (!(x1 > x0 && y1 > y0)) return null; // bölge ekranla kesişmiyor → karşılaştırma yapılamaz
+  const w = x1 - x0;
+  const h = y1 - y0;
+  const data = new Uint8Array(w * h * ch);
+  for (let y = 0; y < h; y++) {
+    const srcStart = ((y0 + y) * raw.width + x0) * ch;
+    data.set(raw.data.subarray(srcStart, srcStart + w * ch), y * w * ch);
+  }
+  return { width: w, height: h, channels: raw.channels, data };
+}
+
+/**
+ * Hedef bölge için eşik — bütün ekrandan AYRI ve daha gevşek (%30).
+ * Bölge küçük olduğu için tek bir blok bile büyük oran tutar; imleç yanıp sönmesi, buton hover rengi,
+ * kısa bir animasyon adımı bloklamamalı. Bölgenin üçte birinden fazlası değişirse adım uygulanmaz.
+ */
+export const SAME_SCREEN_REGION_MAX_CHANGED_RATIO = 0.3;
+
+/**
+ * Onay beklerken YALNIZ hedef bölge değişti mi? `true` = bölge aynı sayılır, adım uygulanabilir.
+ * Eşik `SAME_SCREEN_REGION_MAX_CHANGED_RATIO` (%30).
+ * Bölge ekran kenarında kırpılır; çözülemezse/kırpılamazsa false (güvenli taraf).
+ * `region` FİZİKSEL piksel koordinatıdır (yakalanan karenin koordinat uzayı).
+ */
+export async function sameScreenRegion(prev: ScreenFrame, next: ScreenFrame, region: Rect): Promise<boolean> {
+  const frame = { width: prev?.width ?? 0, height: prev?.height ?? 0 };
+  const log = (changedBlocks: number, totalBlocks: number, same: boolean) =>
+    logVisionGuard({
+      frame,
+      region,
+      changedBlocks,
+      totalBlocks,
+      threshold: SAME_SCREEN_REGION_MAX_CHANGED_RATIO,
+      same,
+    });
+
+  if (!prev?.base64 || !next?.base64) {
+    log(0, 0, false);
+    return false;
+  }
+  if (prev.width !== next.width || prev.height !== next.height) {
+    log(0, 0, false); // boyut değişti → bölge anlamsız
+    return false;
+  }
+  const a = await decodeFrameToRaw(prev);
+  const b = await decodeFrameToRaw(next);
+  if (!a || !b) {
+    log(0, 0, false);
+    return false;
+  }
+  const ca = cropRawRegion(a, region);
+  const cb = cropRawRegion(b, region);
+  if (!ca || !cb) {
+    log(0, 0, false); // bölge ekran dışında → güvenli taraf
+    return false;
+  }
+  if (ca.width !== cb.width || ca.height !== cb.height) {
+    log(0, 0, false);
+    return false;
+  }
+  const diff = compareFrames(ca, cb);
+  if (diff.totalBlocks <= 0) {
+    log(diff.changedBlocks, diff.totalBlocks, false);
+    return false;
+  }
+  const same = diff.changedBlocks / diff.totalBlocks <= SAME_SCREEN_REGION_MAX_CHANGED_RATIO;
+  log(diff.changedBlocks, diff.totalBlocks, same);
+  return same;
 }
 
 async function cropCapture(cap: Capture, rect: Rect): Promise<Capture | null> {

@@ -9,9 +9,11 @@
 import { registerSecret } from "./redact";
 
 export const GOOGLE_BASE = "https://generativelanguage.googleapis.com/v1beta/openai";
-export const GOOGLE_MODEL = "gemini-flash-latest";
+export const GOOGLE_MODEL = "gemini-flash-lite-latest";
 /** Anahtar bu sırayla aranır; ikisi de yoksa vision döngüsü BAŞLAMAZ. */
 export const VISION_KEY_ENVS = ["GOOGLE_API_KEY", "GEMINI_API_KEY"] as const;
+/** Model yanıtı için varsayılan üst sınır: büyük kare + görsel düşünme 60 sn'yi aşabiliyor. */
+export const DEFAULT_ASK_TIMEOUT_MS = 120_000;
 
 export type VisionEnv = Record<string, string | undefined>;
 
@@ -95,7 +97,7 @@ export async function askVision(
   req: { prompt: string; image: string; mime: string },
   opts: { signal?: AbortSignal; timeoutMs?: number } = {},
 ): Promise<string> {
-  const timeoutMs = opts.timeoutMs ?? 60_000;
+  const timeoutMs = opts.timeoutMs ?? DEFAULT_ASK_TIMEOUT_MS;
   const ac = new AbortController();
   const onAbort = () => ac.abort();
   opts.signal?.addEventListener("abort", onAbort, { once: true });
@@ -108,6 +110,8 @@ export async function askVision(
       body: JSON.stringify({
         model: provider.model,
         temperature: 0,
+        // Gemini'nin OpenAI-uyumlu katmanı destekler: düşük çaba = daha hızlı ve ucuz adım.
+        reasoning_effort: "low",
         messages: [
           {
             role: "user",

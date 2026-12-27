@@ -165,7 +165,7 @@ export type VisionLoopOpts = {
    * Verilmezse karşılaştırma yapılmaz (eski davranış).
    * Değişmişse adım UYGULANMAZ, tur yeni kareyle sürer; üst üste `MAX_STALE` kez değişirse durulur.
    */
-  sameScreen?: (prev: VisionFrame, next: VisionFrame) => boolean | Promise<boolean>;
+  sameScreen?: (prev: VisionFrame, next: VisionFrame, step?: VisionStep) => boolean | Promise<boolean>;
   /** Tur ilerlemesi için gözlemci (UI/audit). */
   onStep?: (e: { round: number; step: VisionStep; trail: string[] }) => void;
 };
@@ -267,7 +267,7 @@ export async function visionLoop(opts: VisionLoopOpts): Promise<VisionResult> {
       }
       let same = false;
       try {
-        same = await opts.sameScreen(frame, now);
+        same = await opts.sameScreen(frame, now, step);
       } catch (e) {
         return { ...base, rounds, ok: false, reason: "capture_failed", message: `Kare karşılaştırılamadı: ${(e as Error).message}` };
       }

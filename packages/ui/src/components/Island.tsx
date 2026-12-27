@@ -23,6 +23,13 @@ import {
   type PresencePalette,
 } from "../presenceLogic";
 import { SettingsPanel } from "./SettingsPanel";
+import { IslandPermissionCard } from "./IslandPermissionCard";
+import {
+  createPermissionWatcher,
+  fetchPendingPermission,
+  sendPermissionDecision,
+} from "../islandPermissionLogic";
+import type { PermissionCard } from "../types";
 
 type ExpandMode = "composer" | "settings" | null;
 
@@ -42,8 +49,10 @@ export function Island() {
   const [phase, setPhase] = useState(0);
   const [tick, setTick] = useState(0);
   const [agentTask, setAgentTask] = useState<AgentTaskView | null>(null);
+  const [pendingPermission, setPendingPermission] = useState<PermissionCard | null>(null);
   const areaRef = useRef<HTMLTextAreaElement>(null);
   const dragRef = useRef<{ sx: number; sy: number; wx: number; wy: number } | null>(null);
+  const permissionWatcherRef = useRef<ReturnType<typeof createPermissionWatcher> | null>(null);
 
   useEffect(() => {
     document.body.classList.add("island");
@@ -94,6 +103,25 @@ export function Island() {
 
   // SSE aboneliği tek: boot() idempotent; burada bir kez açılır, unmount'ta bırakılır.
   useEffect(() => actions.boot(), []);
+
+  // Bekleyen izinleri düzenli aralıkla yokla; daemon kapalıysa sessizce boş kal.
+  useEffect(() => {
+    const watcher = createPermissionWatcher({
+      fetchPending: () => fetchPendingPermission(api),
+      decide: (id, decision) => sendPermissionDecision(id, decision, api),
+      onChange: (card) => setPendingPermission(card),
+    });
+    permissionWatcherRef.current = watcher;
+    watcher.start();
+    return () => {
+      watcher.stop();
+      if (permissionWatcherRef.current === watcher) permissionWatcherRef.current = null;
+    };
+  }, []);
+
+  const decidePermission = useCallback((decision: "allow" | "deny") => {
+    void permissionWatcherRef.current?.decide(decision);
+  }, []);
 
   useEffect(() => {
     if (reduceMotion) return;
@@ -191,6 +219,7 @@ export function Island() {
 
   return (
     <div className="island-root" data-expanded={expanded ? "true" : "false"} onKeyDown={onDragKey} tabIndex={-1}>
+      {pendingPermission && <IslandPermissionCard card={pendingPermission} onDecide={decidePermission} />}
       {!expanded && (
         <div
           className="island-pill"

@@ -29,6 +29,7 @@ import {
   fetchPendingPermission,
   sendPermissionDecision,
 } from "../islandPermissionLogic";
+import { parseIslandComposerMessage, runIslandVision, VISION_WORKING_TEXT } from "../islandVisionLogic";
 import type { PermissionCard } from "../types";
 
 type ExpandMode = "composer" | "settings" | null;
@@ -50,9 +51,18 @@ export function Island() {
   const [tick, setTick] = useState(0);
   const [agentTask, setAgentTask] = useState<AgentTaskView | null>(null);
   const [pendingPermission, setPendingPermission] = useState<PermissionCard | null>(null);
+  const [visionStatus, setVisionStatus] = useState<string | null>(null);
   const areaRef = useRef<HTMLTextAreaElement>(null);
   const dragRef = useRef<{ sx: number; sy: number; wx: number; wy: number } | null>(null);
   const permissionWatcherRef = useRef<ReturnType<typeof createPermissionWatcher> | null>(null);
+  const aliveRef = useRef(true);
+
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     document.body.classList.add("island");
@@ -161,9 +171,17 @@ export function Island() {
   function submit() {
     const t = text.trim();
     if (!t) return;
-    actions.send(t).catch(() => {});
+    const parsed = parseIslandComposerMessage(t);
     setText("");
     close();
+    if (parsed.kind === "vision") {
+      setVisionStatus(VISION_WORKING_TEXT);
+      void runIslandVision(parsed.goal, api, (status) => {
+        if (aliveRef.current) setVisionStatus(status);
+      });
+      return;
+    }
+    actions.send(parsed.text).catch(() => {});
   }
 
   function onKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
@@ -215,7 +233,7 @@ export function Island() {
   const geo = glideMarkGeometry(openForMark, reduceMotion ? 0 : phase);
   const paths = glideMarkPaths(openForMark, null);
   const paletteSwatch = PRESENCE_PALETTES[palette]?.swatch ?? PRESENCE_PALETTES.Graphite.swatch;
-  const activity = agentActivityText(agentTask);
+  const activity = visionStatus ?? agentActivityText(agentTask);
 
   return (
     <div className="island-root" data-expanded={expanded ? "true" : "false"} onKeyDown={onDragKey} tabIndex={-1}>

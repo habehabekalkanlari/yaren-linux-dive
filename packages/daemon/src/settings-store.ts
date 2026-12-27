@@ -6,7 +6,7 @@ import { getSetting } from "./db";
  * Her okuma DB'den tazedir (cache yok); yazma çağıranlar tarafından setSetting(db, "app", ...) ile yapılır.
  */
 export const DEFAULT_SETTINGS = {
-  hotkey: "Super+Space",
+  hotkey: "Super+Y",
   captureMaxEdge: 1280,
   snapEnabled: false,
   /** Ada (Floating Island): konum presetleri bottomCenter/topCenter, palet Dusk/Mist/Graphite. */

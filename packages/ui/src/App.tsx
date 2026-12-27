@@ -63,7 +63,7 @@ function Workspace({ hudWindow }: { hudWindow: boolean }) {
     }, TRANSITION_TIMEOUT_MS);
     document.addEventListener("visibilitychange", onVis);
   };
-  const toHud = () => setHud(true); // Electron'da Super+Space ayrı HUD penceresini açar; tarayıcıda yerinde geçiş
+  const toHud = () => setHud(true); // Electron'da Super+Y ayrı HUD penceresini açar; tarayıcıda yerinde geçiş
 
   if (hud) return <Hud onWorkspace={toWorkspace} />;
   return (

@@ -55,7 +55,7 @@ let state: State = {
   ctx: null,
   window: null,
   error: null,
-  hotkey: "Super+Space",
+  hotkey: "Super+Y",
   drawer: (localStorage.getItem("yaren.drawer") as State["drawer"]) ?? "diff",
   reasoningMode: parseReasoningMode(localStorage.getItem("yaren.reasoning")),
   reasoning: null,

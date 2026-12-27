@@ -70,7 +70,7 @@ let trayApi = null;
 let island = null;
 let guideOverlay = null;
 let stopEventWatch = null;
-let hotkey = "Super+Space"; // Alt+Space KRunner ile çakışır
+let hotkey = "Super+Y"; // Alt+Space KRunner, Super+Space Omarchy menüsü ile çakışır
 let quitting = false;
 const preload = join(HERE, "preload.cjs");
 
@@ -179,7 +179,7 @@ app.whenReady().then(async () => {
     onShow: hideMainForHud,
     onHide: restoreMainAfterHud,
   });
-  // Ada (Floating Island): Composer'ı Super+Space açar (Yaren'de var olan kısayol, değişmedi).
+  // Ada (Floating Island): Composer'ı Super+Y açar (Super+Space Omarchy menüsüyle çakışır).
   island = new IslandController({
     url: `${DAEMON}/`,
     preload,
@@ -229,6 +229,7 @@ ipcMain.on("yaren:island-open-settings", () => {
   island?.show();
   island?.setExpanded(true);
 });
+ipcMain.on("yaren:island-keep-visible", () => island?.keepVisible());
 ipcMain.on("yaren:island-drag-start", (_e, localY) => island?.startDrag(Number(localY)));
 ipcMain.on("yaren:island-drag-move", (_e, p) => island?.dragTo(Number(p?.x), Number(p?.y), Number(p?.dx), Number(p?.dy)));
 ipcMain.on("yaren:island-drag-end", () => island?.endDrag());

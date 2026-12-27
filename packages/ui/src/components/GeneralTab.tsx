@@ -71,7 +71,7 @@ export function GeneralTab({ island, onIsland, onNote }: { island: IslandSetting
       <div className="flex flex-col gap-1.5 border-t border-line pt-2">
         <span className="label">Composer kısayolu</span>
         <div className="flex gap-2">
-          <input className="input mono flex-1" value={hk} onChange={(e) => setHk(e.target.value)} placeholder="Super+Space" />
+          <input className="input mono flex-1" value={hk} onChange={(e) => setHk(e.target.value)} placeholder="Super+Y" />
           <button
             className="btn-primary"
             onClick={async () => {
@@ -82,7 +82,7 @@ export function GeneralTab({ island, onIsland, onNote }: { island: IslandSetting
             Kaydet
           </button>
         </div>
-        <span className="text-muted text-[12px]">Alt+Space KDE'de KRunner ile çakışır. Örnek: Super+Space, Ctrl+Alt+Space.</span>
+        <span className="text-muted text-[12px]">Alt+Space KDE'de KRunner, Super+Space Omarchy menüsü ile çakışır. Örnek: Super+Y, Ctrl+Alt+Space.</span>
       </div>
       <div className="flex flex-col gap-1.5 border-t border-line pt-2">
         <span className="label">Parmak şıklatma ile tam ekran</span>

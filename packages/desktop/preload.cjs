@@ -17,6 +17,7 @@ contextBridge.exposeInMainWorld("yaren", {
   // Ada (Floating Island) köprüsü — dar; işler ana süreçte
   islandComposer: (open) => ipcRenderer.send("yaren:island-composer", !!open),
   islandOpenSettings: () => ipcRenderer.send("yaren:island-open-settings"),
+  islandKeepVisible: () => ipcRenderer.send("yaren:island-keep-visible"),
   islandDragStart: (localY) => ipcRenderer.send("yaren:island-drag-start", Number(localY)),
   islandDragMove: (x, y, dx, dy) =>
     ipcRenderer.send("yaren:island-drag-move", { x: Number(x), y: Number(y), dx: Number(dx), dy: Number(dy) }),

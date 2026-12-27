@@ -66,6 +66,7 @@ export function Island() {
 
   useEffect(() => {
     document.body.classList.add("island");
+    document.title = "Yaren Ada"; // Hyprland/KWin pencere eşlemesi: ana pencereden ayırt edilir
     document.documentElement.style.setProperty("--island-zoom", String(dockZoom(window.innerWidth || 568)));
     api<{ island?: { palette?: PresencePalette; reduceMotion?: boolean } }>("/settings")
       .then((s) => {
@@ -110,6 +111,11 @@ export function Island() {
       document.body.classList.remove("island");
     };
   }, [reduceMotion]);
+
+  // Vision durumu ("ekrana bakıyorum" / sonuç özeti) gösterilirken pencere görünür ve üstte kalsın.
+  useEffect(() => {
+    if (visionStatus) window.yaren?.islandKeepVisible();
+  }, [visionStatus]);
 
   // SSE aboneliği tek: boot() idempotent; burada bir kez açılır, unmount'ta bırakılır.
   useEffect(() => actions.boot(), []);

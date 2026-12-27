@@ -8,9 +8,9 @@ import { daemonFetch } from "./daemon-boot.mjs";
 const HUD_W = 760;
 const HUD_H = 262; // başlık + görev satırı + Son görev + 3 adım
 
-/** KDE/insan biçimi → Electron accelerator. "Super+Space" → "Super+Space", "Meta+Space" → "Super+Space" */
+/** KDE/insan biçimi → Electron accelerator. "Super+Y" → "Super+Y", "Meta+Y" → "Super+Y" */
 export function toAccelerator(s) {
-  return String(s || "Super+Space")
+  return String(s || "Super+Y")
     .split("+")
     .map((p) => p.trim())
     .map((p) => ({ meta: "Super", win: "Super", super: "Super", ctrl: "Control", control: "Control", alt: "Alt", shift: "Shift", space: "Space" })[p.toLowerCase()] ?? p)
@@ -112,7 +112,7 @@ export class QuakeHud {
     if (opts.restore !== false) this.o.onHide?.();
   }
 
-  /** Kısayolu (yeniden) kaydet. Alt+Space KRunner'ındır → varsayılan Super+Space.
+  /** Kısayolu (yeniden) kaydet. Alt+Space KRunner, Super+Space Omarchy menüsü → varsayılan Super+Y.
    *  `onTrigger` verilirse kısayol HUD yerine onu çağırır (tasarım: ada composer'ı açar). */
   register(accelText, onTrigger) {
     const accel = toAccelerator(accelText);

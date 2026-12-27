@@ -13,7 +13,7 @@ describe("settings-store — varsayılanlar, okuma ve yazma regresyonu", () => {
     const settings = createSettings(db);
     expect(settings()).toEqual(DEFAULT_SETTINGS);
     expect(settings()).toMatchObject({
-      hotkey: "Super+Space",
+      hotkey: "Super+Y",
       captureMaxEdge: 1280,
       snapEnabled: false,
       agentMode: "fast",

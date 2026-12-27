@@ -12,6 +12,7 @@ declare global {
       // Ada (Floating Island) köprüsü
       islandComposer(open: boolean): void;
       islandOpenSettings(): void;
+      islandKeepVisible(): void;
       islandDragStart(localY: number): void;
       islandDragMove(x: number, y: number, dx: number, dy: number): void;
       islandDragEnd(): void;

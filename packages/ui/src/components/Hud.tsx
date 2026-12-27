@@ -36,7 +36,7 @@ export function Hud({ onWorkspace }: { onWorkspace: () => void }) {
   useEffect(() => {
     actions.pollWindow();
     actions.syncActive();
-    api("/context/sniff").catch(() => {}); // Super+Space: context-sniffer bağlamını tazele (pencere + cwd + seçim + git)
+    api("/context/sniff").catch(() => {}); // Super+Y: context-sniffer bağlamını tazele (pencere + cwd + seçim + git)
     const t = setInterval(() => document.visibilityState === "visible" && actions.pollWindow(), 4000);
     const onFocus = () => {
       actions.pollWindow();

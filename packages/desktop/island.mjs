@@ -18,6 +18,7 @@ import {
   snapCenterX,
   snapVertical,
 } from "./island-policy.mjs";
+import { createHyprlandVisibility } from "./island-visibility.mjs";
 
 export class IslandController {
   /** @param {{ url: string, preload: string, initial?: any, onCreate?: (w: BrowserWindow) => void }} o */
@@ -35,6 +36,31 @@ export class IslandController {
     this.lastRuleAt = 0;
     this.drag = null; // { startPos }
     this.pendingConfirmation = false;
+    this.hypr = createHyprlandVisibility({ pid: process.pid });
+    this.topTimers = new Set();
+  }
+
+  /** Hyprland'de Ada'yı pinle/üste al; pencere henüz eşlenmediyse kısa gecikmelerle tekrar dene. */
+  ensureOnTop(delays = [0]) {
+    if (!this.hypr?.available()) return;
+    for (const ms of delays) {
+      const fire = () => {
+        if (!this.win || this.win.isDestroyed()) return;
+        try {
+          this.hypr.ensureOnTop();
+        } catch { /* hyprctl yoksa/geçici hata: görünürlük kuralı zaten yok */ }
+      };
+      if (ms <= 0) {
+        fire();
+        continue;
+      }
+      const t = setTimeout(() => {
+        this.topTimers.delete(t);
+        fire();
+      }, ms);
+      if (typeof t.unref === "function") t.unref();
+      this.topTimers.add(t);
+    }
   }
 
   log(msg) {
@@ -138,9 +164,24 @@ export class IslandController {
       if (w.isDestroyed()) return;
       w.showInactive(); // odak çalma yok
       w.setAlwaysOnTop(true, "screen-saver");
+      this.ensureOnTop([0, 250, 1000]);
     };
     if (w.webContents.isLoading()) w.webContents.once("did-finish-load", go);
     else go();
+    return w;
+  }
+
+  /** Vision durumu/sonucu gösterilirken pencereyi yeniden görünür ve üstte tut (odak çalmadan). */
+  keepVisible() {
+    const w = this.create();
+    if (w.isDestroyed()) return w;
+    try {
+      w.showInactive();
+    } catch { /* pencere kapanmış olabilir */ }
+    try {
+      w.setAlwaysOnTop(true, "screen-saver");
+    } catch { /* Wayland'de desteklenmeyebilir */ }
+    this.ensureOnTop([0, 200, 800]);
     return w;
   }
 
@@ -175,6 +216,7 @@ export class IslandController {
     } else {
       w.showInactive();
     }
+    this.ensureOnTop([0, 250]);
     this.send("yaren:island-mode", { expanded: next });
   }
 
@@ -264,6 +306,8 @@ export class IslandController {
     if (this.ruleTimer) clearTimeout(this.ruleTimer);
     this.ruleTimer = null;
     this.pendingRule = null;
+    for (const t of this.topTimers) clearTimeout(t);
+    this.topTimers.clear();
     if (this.win && !this.win.isDestroyed()) this.win.destroy();
     this.win = null;
   }

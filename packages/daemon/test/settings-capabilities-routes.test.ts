@@ -126,7 +126,7 @@ describe("settings route modülü — kayıt, sanitizasyon, snap ve broadcast s�
       island: { preset: "left" }, // geçersiz preset → varsayılan
     });
     const next = await res.json();
-    expect(next.hotkey).toBe("Super+Space");
+    expect(next.hotkey).toBe("Super+Y");
     expect(next.captureMaxEdge).toBe(1280);
     expect(next.agentMode).toBe("fast");
     expect(next.island.preset).toBe("bottomCenter");

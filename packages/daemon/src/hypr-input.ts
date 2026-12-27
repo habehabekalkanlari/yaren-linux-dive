@@ -96,6 +96,68 @@ export async function hyprActiveWindow(): Promise<HyprWindow> {
   return parseHyprActiveWindow(r.stdout);
 }
 
+/* ------------------------------ istemciler (tıklama hedefi) ------------------------------ */
+
+export type HyprClientWindow = {
+  address: string;
+  at: { x: number; y: number };
+  size: { width: number; height: number };
+};
+
+/** `hyprctl -j clients` çıktısı. Okunamazsa null — uydurma geometri yok. */
+export function parseHyprClients(stdout: string): HyprClientWindow[] | null {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(stdout);
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(raw)) return null;
+  const out: HyprClientWindow[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const o = item as Record<string, unknown>;
+    const address = typeof o.address === "string" ? o.address : "";
+    if (!ADDRESS.test(address)) continue;
+    const at = o.at;
+    const size = o.size;
+    if (!Array.isArray(at) || at.length < 2 || !Array.isArray(size) || size.length < 2) continue;
+    const x = Number(at[0]);
+    const y = Number(at[1]);
+    const w = Number(size[0]);
+    const h = Number(size[1]);
+    if (![x, y, w, h].every(Number.isFinite) || w <= 0 || h <= 0) continue;
+    out.push({ address, at: { x, y }, size: { width: w, height: h } });
+  }
+  return out;
+}
+
+/** Noktayı içeren pencere. Üst üste binmişse listedeki son (üstteki) pencere seçilir. */
+export function windowAtPoint(clients: HyprClientWindow[], point: { x: number; y: number }): HyprClientWindow | null {
+  let found: HyprClientWindow | null = null;
+  for (const w of clients) {
+    if (point.x >= w.at.x && point.x < w.at.x + w.size.width && point.y >= w.at.y && point.y < w.at.y + w.size.height) {
+      found = w;
+    }
+  }
+  return found;
+}
+
+/** Pencere kimliği + geometrisi: `address@x,y WxH`. */
+export function windowIdentity(w: HyprClientWindow): string {
+  return `${w.address}@${w.at.x},${w.at.y} ${w.size.width}x${w.size.height}`;
+}
+
+/** Tıklama noktasını içeren pencerenin kimliği + geometrisi. Bulunamazsa null. */
+export async function hyprWindowAt(point: { x: number; y: number }): Promise<string | null> {
+  const r = await run(["hyprctl", "-j", "clients"], { timeoutMs: 3000 });
+  if (r.code !== 0) return null;
+  const clients = parseHyprClients(r.stdout);
+  if (!clients) return null;
+  const w = windowAtPoint(clients, point);
+  return w ? windowIdentity(w) : null;
+}
+
 /* ------------------------------ imleç ------------------------------ */
 
 export type CursorRead = { ok: true; x: number; y: number } | { ok: false };

@@ -16,6 +16,18 @@ export type RawFrame = {
 export const BLOCK_SIZE = 64;
 /** Değişen bölgenin (bbox) ekrana oranı bunu AŞARSA tam ekran gönderilir. */
 export const FULL_SCREEN_RATIO = 0.6;
+/** Kanal farkı bu değere eşit ya da küçükse yok sayılır (sıkıştırma gürültüsü). */
+export const CHANNEL_TOLERANCE = 24;
+/** Blok, piksellerinin bu oranından FAZLASI toleransı aşarsa değişmiş sayılır (%2). */
+export const BLOCK_CHANGED_RATIO = 0.02;
+
+export type CompareOptions = {
+  blockSize?: number;
+  /** Kanal başına izin verilen fark (varsayılan 24). */
+  tolerance?: number;
+  /** Blok değişmiş sayılması için gereken en az değişen piksel oranı (varsayılan 0.02). */
+  blockChangedRatio?: number;
+};
 
 export type FrameDiff =
   | { changed: false; changedBlocks: 0; totalBlocks: number }
@@ -36,8 +48,10 @@ function colorChannels(f: RawFrame): number {
  * bounding box'ını çıkarır. Bbox blok sınırlarına hizalıdır ve kenarda
  * görüntü boyutuyla kırpılır.
  */
-export function compareFrames(prev: RawFrame, next: RawFrame, opts: { blockSize?: number } = {}): FrameDiff {
+export function compareFrames(prev: RawFrame, next: RawFrame, opts: CompareOptions = {}): FrameDiff {
   const blockSize = Math.max(1, Math.floor(opts.blockSize ?? BLOCK_SIZE));
+  const tolerance = Math.max(0, Number(opts.tolerance ?? CHANNEL_TOLERANCE));
+  const blockChangedRatio = Math.max(0, Number(opts.blockChangedRatio ?? BLOCK_CHANGED_RATIO));
   const cols = Math.ceil(next.width / blockSize);
   const rows = Math.ceil(next.height / blockSize);
   const totalBlocks = cols * rows;
@@ -77,20 +91,22 @@ export function compareFrames(prev: RawFrame, next: RawFrame, opts: { blockSize?
     for (let col = 0; col < cols; col++) {
       const x0 = col * blockSize;
       const x1 = Math.min(next.width, x0 + blockSize);
-      let changed = false;
-      for (let y = y0; y < y1 && !changed; y++) {
+      const blockPixels = (x1 - x0) * (y1 - y0);
+      let changedPixels = 0;
+      for (let y = y0; y < y1; y++) {
         let i = (y * next.width + x0) * ch;
         for (let x = x0; x < x1; x++) {
           for (let k = 0; k < cmpCh; k++) {
-            if (prev.data[i + k] !== next.data[i + k]) {
-              changed = true;
+            if (Math.abs(prev.data[i + k]! - next.data[i + k]!) > tolerance) {
+              changedPixels++;
               break;
             }
           }
-          if (changed) break;
           i += ch;
         }
       }
+      // Blok ancak piksellerinin %2'sinden fazlası toleransı aşarsa değişmiş sayılır.
+      const changed = blockPixels > 0 && changedPixels / blockPixels > blockChangedRatio;
       if (changed) {
         changedBlocks++;
         if (col < minCol) minCol = col;
@@ -130,11 +146,11 @@ export function compareFrames(prev: RawFrame, next: RawFrame, opts: { blockSize?
 export function decideFrame(
   prev: RawFrame | null,
   next: RawFrame,
-  opts: { blockSize?: number; fullRatio?: number } = {},
+  opts: CompareOptions & { fullRatio?: number } = {},
 ): FrameDecision {
   const full: Rect = { x: 0, y: 0, w: next.width, h: next.height };
   if (!prev) return { kind: "full", reason: "first", rect: full };
-  const diff = compareFrames(prev, next, { blockSize: opts.blockSize });
+  const diff = compareFrames(prev, next, opts);
   if (!diff.changed) return { kind: "none" };
   const fullRatio = opts.fullRatio ?? FULL_SCREEN_RATIO;
   if (diff.ratio > fullRatio) return { kind: "full", reason: "large", rect: full };

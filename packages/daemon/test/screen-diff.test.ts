@@ -16,6 +16,21 @@ function setPixel(f: RawFrame, x: number, y: number, v: number) {
   f.data[i + 2] = v;
 }
 
+/** Blok (col,row) içindeki ilk `pixels` pikseli verilen değere boyar (%2 kuralını aşmak için). */
+function paintPixels(f: RawFrame, col: number, row: number, pixels: number, v = 255) {
+  const w = Math.min(64, f.width - col * 64);
+  for (let n = 0; n < pixels; n++) {
+    const x = col * 64 + (n % w);
+    const y = row * 64 + Math.floor(n / w);
+    setPixel(f, x, y, v);
+  }
+}
+
+/** Bloğun tamamını boyar. */
+function fillBlock(f: RawFrame, col: number, row: number, v = 255) {
+  paintPixels(f, col, row, 64 * 64, v);
+}
+
 describe("Sky Dive — değişen bölge tespiti (64x64 blok + bounding box)", () => {
   test("aynı kareler → değişim yok", () => {
     const a = frame(256, 192);
@@ -26,7 +41,7 @@ describe("Sky Dive — değişen bölge tespiti (64x64 blok + bounding box)", ()
   test("tek blokta değişim → yalnız o bloğun bounding box'ı (blok hizalı)", () => {
     const a = frame(256, 192);
     const b = frame(256, 192);
-    setPixel(b, 70, 70, 255); // blok (1,1) = 64..128
+    fillBlock(b, 1, 1); // blok (1,1) = 64..128
     expect(BLOCK_SIZE).toBe(64);
     const d = compareFrames(a, b);
     expect(d.changed).toBe(true);
@@ -38,12 +53,58 @@ describe("Sky Dive — değişen bölge tespiti (64x64 blok + bounding box)", ()
   test("iki uzak blok → ikisini kapsayan bounding box", () => {
     const a = frame(320, 256); // 5x4 blok
     const b = frame(320, 256);
-    setPixel(b, 5, 5, 200); // blok (0,0)
-    setPixel(b, 130, 70, 200); // blok (2,1)
+    fillBlock(b, 0, 0);
+    fillBlock(b, 2, 1);
     const d = compareFrames(a, b);
     expect(d.changed).toBe(true);
     if (!d.changed) return;
     expect(d.bbox).toEqual({ x: 0, y: 0, w: 192, h: 128 });
+  });
+
+  test("kanal toleransı: her piksele +10 gürültü eklenmiş kare değişmemiş sayılır", () => {
+    const a = frame(256, 192, 100);
+    const b = frame(256, 192, 100);
+    for (let i = 0; i < b.data.length; i++) b.data[i] = b.data[i]! + 10;
+    expect(compareFrames(a, b).changed).toBe(false);
+    expect(decideFrame(a, b)).toEqual({ kind: "none" });
+  });
+
+  test("yarısı siyaha dönmüş kare değişmiş sayılır", () => {
+    const a = frame(256, 192, 100);
+    const b = frame(256, 192, 100);
+    const half = Math.floor(b.data.length / 2);
+    b.data.fill(0, 0, half);
+    const d = compareFrames(a, b);
+    expect(d.changed).toBe(true);
+    if (!d.changed) return;
+    expect(d.bbox).toEqual({ x: 0, y: 0, w: 256, h: 128 }); // üst 2 blok satırı (64+64 px)
+  });
+
+  test("blok, piksellerinin %2'sinden fazlası toleransı aşarsa değişmiş sayılır", () => {
+    // 64x64 blok = 4096 piksel; %2 = 81.92 → 81 piksel değişmez, 82 piksel değişir.
+    const a = frame(256, 192, 100);
+    const b81 = frame(256, 192, 100);
+    paintPixels(b81, 0, 0, 81, 255);
+    expect(compareFrames(a, b81).changed).toBe(false);
+    const b82 = frame(256, 192, 100);
+    paintPixels(b82, 0, 0, 82, 255);
+    const d = compareFrames(a, b82);
+    expect(d.changed).toBe(true);
+    if (!d.changed) return;
+    expect(d.bbox).toEqual({ x: 0, y: 0, w: 64, h: 64 });
+  });
+
+  test("tolerans ve blok oranı opts ile ayarlanabilir", () => {
+    const a = frame(256, 192, 100);
+    const noisy = frame(256, 192, 100);
+    for (let i = 0; i < noisy.data.length; i++) noisy.data[i] = noisy.data[i]! + 10;
+    // Tolerans 5'e düşürülünce +10 gürültü artık toleransı aşar.
+    expect(compareFrames(a, noisy, { tolerance: 5 }).changed).toBe(true);
+    // 100 piksel = bloğun %2.44'ü: varsayılan %2 ile değişir, oran %3'e çıkınca değişmez.
+    const b = frame(256, 192, 100);
+    paintPixels(b, 0, 0, 100, 255);
+    expect(compareFrames(a, b).changed).toBe(true);
+    expect(compareFrames(a, b, { blockChangedRatio: 0.03 }).changed).toBe(false);
   });
 
   test("boyut değişirse tam ekran değişim sayılır", () => {
@@ -66,7 +127,7 @@ describe("Sky Dive — değişen bölge tespiti (64x64 blok + bounding box)", ()
   test("küçük değişim → sadece değişen bölge (crop)", () => {
     const a = frame(320, 256);
     const b = frame(320, 256);
-    setPixel(b, 70, 70, 255); // blok (1,1)
+    fillBlock(b, 1, 1);
     const d = decideFrame(a, b);
     expect(d.kind).toBe("region");
     if (d.kind !== "region") return;
@@ -77,7 +138,7 @@ describe("Sky Dive — değişen bölge tespiti (64x64 blok + bounding box)", ()
     const a = frame(320, 256); // 5x4 blok
     // sol 3 blok kolonu (192x256 = %60) → sınır: hâlâ bölge
     const b60 = frame(320, 256);
-    for (let row = 0; row < 4; row++) for (let col = 0; col < 3; col++) setPixel(b60, col * 64 + 5, row * 64 + 5, 200);
+    for (let row = 0; row < 4; row++) for (let col = 0; col < 3; col++) fillBlock(b60, col, row, 200);
     const d60 = decideFrame(a, b60);
     expect(d60.kind).toBe("region");
     if (d60.kind === "region") expect(d60.ratio).toBeCloseTo(0.6, 5);
@@ -85,7 +146,7 @@ describe("Sky Dive — değişen bölge tespiti (64x64 blok + bounding box)", ()
     // bir blok daha (%80) → tam ekran
     const b80 = frame(320, 256);
     b80.data.set(b60.data);
-    setPixel(b80, 3 * 64 + 5, 5, 200);
+    fillBlock(b80, 3, 0, 200);
     const d80 = decideFrame(a, b80);
     expect(d80).toEqual({ kind: "full", reason: "large", rect: { x: 0, y: 0, w: 320, h: 256 } });
   });

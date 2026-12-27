@@ -12,12 +12,11 @@ import {
   captureScreenForModel,
   isHyprlandSession,
   sameScreen as sameScreenImpl,
-  sameScreenRegion,
   screenScale,
   type Capture,
   type ModelCapture,
 } from "./desktop";
-import { hyprActiveWindow, hyprMonitorBounds, hyprTarget, type Bounds } from "./hypr-input";
+import { gridPoint, hyprActiveWindow, hyprMonitorBounds, hyprTarget, hyprWindowAt, type Bounds } from "./hypr-input";
 import type { Security } from "./security";
 import { MAX_STALE, stepPlans, visionLoop, type VisionFrame, type VisionResult, type VisionStep } from "./vision-loop";
 import { pendingApproval } from "./vision-approval";
@@ -44,6 +43,11 @@ export type RunVisionDeps = {
   apply?: typeof runInput;
   /** Aktif pencere kimliği (`pid:address`). Onay kartı gösterilirken YAKALANIR, uygulama anında doğrulanır. */
   target?: () => Promise<string | null>;
+  /**
+   * Tıklama noktasını (MANTIKSAL piksel) içeren pencerenin kimliği + geometrisi (`address@x,y WxH`).
+   * Kart öncesi yakalanır, onay sonrası doğrulanır. Üretimde `hyprWindowAt`.
+   */
+  windowAt?: (point: { x: number; y: number }) => Promise<string | null>;
   bounds: () => Promise<Bounds>;
   scale: () => Promise<number>;
   maxRounds?: number;
@@ -148,15 +152,33 @@ export async function runVision(deps: RunVisionDeps, opts: RunVisionOpts): Promi
     // Geometri bir kez okunur: döngü boyunca koordinat sözleşmesi sabit kalmalı.
     const [bounds, scale] = [await deps.bounds(), await deps.scale()];
 
+    // Kart açılmadan HEMEN önce yakalanan hedef bilgisi:
+    // - type/scroll: aktif pencere kimliği (`pid:address`)
+    // - click: tıklama noktasını içeren pencerenin kimliği + geometrisi (`address@x,y WxH`)
+    let preCardWindow: string | null = null;
     const approve = async (step: VisionStep) => {
       cards++;
       typeTarget = null;
-      if (step.action === "type" && deps.target) {
+      preCardWindow = null;
+      if (step.action === "type" || step.action === "scroll") {
+        // Aktif pencere okunamazsa kart açılmaz, adım uygulanmaz (güvenli taraf).
         try {
-          typeTarget = await deps.target();
+          preCardWindow = deps.target ? await deps.target() : null;
         } catch {
-          typeTarget = null; // okunamadı → kilit yok; hypr-input yine de aktif pencereyi kendi doğrular
+          preCardWindow = null;
         }
+        if (!preCardWindow) return false;
+        if (step.action === "type") typeTarget = preCardWindow;
+      }
+      if (step.action === "click") {
+        // Hedef pencere bulunamazsa kart açılmaz, adım uygulanmaz (güvenli taraf).
+        try {
+          const pt = gridPoint(bounds, { x: step.x, y: step.y });
+          preCardWindow = deps.windowAt ? await deps.windowAt(pt) : null;
+        } catch {
+          preCardWindow = null;
+        }
+        if (!preCardWindow) return false;
       }
       return pendingApproval(deps.sec, { bounds, scale, session: opts.session ?? null, signal: opts.signal })(step);
     };
@@ -171,17 +193,34 @@ export async function runVision(deps: RunVisionDeps, opts: RunVisionOpts): Promi
       capture: async () => frameOf(await deps.capture({ signal: opts.signal })),
       ask: async (req) => ask(p.provider, req, { signal: opts.signal }),
       approve,
-      // Onaydan sonra ANLIK kare karşılaştırması: koordinat bayatlamışsa adım uygulanmaz.
-      // Hedef noktası olan adımda yalnız çevresindeki bölge, yoksa bütün ekran karşılaştırılır.
-      sameScreen: async (prev, next, step) => {
-        const sr = step ? stepRegion(step, { bounds, scale }) : null;
-        // Fiziksel bölgeyi karşılaştırılacak KARE pikseline çevir; çevrilemezse bütün ekran.
-        const region = sr ? frameRegion(sr.region, { bounds, scale, frame: next }) : null;
-        try {
-          return await deps.sameScreen(prev as CapturedFrame, next as CapturedFrame, region ?? undefined);
-        } catch {
-          return false; // karşılaştırılamadı → güvenli taraf: adım uygulanmaz
+      // Onaydan sonra ANLIK koruma: hedef bayatlamışsa adım uygulanmaz.
+      // - type/scroll: aktif pencere kimliği (hyprctl activewindow adresi) kart öncesiyle aynı mı?
+      // - click: tıklama noktasını içeren pencerenin kimliği + geometrisi (hyprctl clients) aynı mı?
+      sameScreen: async (_prev, _next, step) => {
+        const win = preCardWindow;
+        preCardWindow = null;
+        if (step && (step.action === "type" || step.action === "scroll")) {
+          if (!win) return false; // kart öncesi pencere kimliği yok → uygulanmaz
+          let nowWin: string | null = null;
+          try {
+            nowWin = deps.target ? await deps.target() : null;
+          } catch {
+            nowWin = null;
+          }
+          return nowWin !== null && nowWin === win; // pencere değişti/okunamadı → uygulanmaz
         }
+        if (step && step.action === "click") {
+          if (!win) return false; // kart öncesi pencere bilgisi yok → uygulanmaz
+          let nowWin: string | null = null;
+          try {
+            const pt = gridPoint(bounds, { x: step.x, y: step.y });
+            nowWin = deps.windowAt ? await deps.windowAt(pt) : null;
+          } catch {
+            nowWin = null;
+          }
+          return nowWin !== null && nowWin === win; // pencere/geometri değişti ya da bulunamadı → uygulanmaz
+        }
+        return false; // güvenli taraf: hedef doğrulanamadı
       },
       apply: async (plans) => {
         // `expectTarget` YALNIZ yazma planında verilir; click/scroll hedef pencereye bağlı değildir.
@@ -205,14 +244,16 @@ export async function runVision(deps: RunVisionDeps, opts: RunVisionOpts): Promi
 
 /** Üretim yakalaması: `captureScreenForModel` sonucunu döngü karesine çevirir. */
 export async function captureForVision(
-  capture: (opts?: { maxEdge?: number }) => Promise<ModelCapture>,
-  opts: { maxEdge?: number; signal?: AbortSignal } = {},
+  capture: (opts?: { maxEdge?: number; fresh?: boolean }) => Promise<ModelCapture>,
+  opts: { maxEdge?: number; signal?: AbortSignal; fresh?: boolean } = {},
 ): Promise<CapturedFrame> {
-  const c = await capture({ maxEdge: opts.maxEdge });
+  let c = await capture({ maxEdge: opts.maxEdge, fresh: opts.fresh });
   if (c.ok === false) throw new Error(c.error);
   if (isUnchanged(c)) {
-    // Ekran aynı: model çağrılmaz (aynı kareyi tekrar sormak anlamsız).
-    throw new Error("Ekran değişmedi");
+    // Ekran değişmedi: koşuyu capture_failed ile bitirme, taze kare iste.
+    c = await capture({ maxEdge: opts.maxEdge, fresh: true });
+    if (c.ok === false) throw new Error(c.error);
+    if (isUnchanged(c)) throw new Error("Ekran değişmedi");
   }
   if (opts.signal?.aborted) throw new Error("Durduruldu");
   // Prompt MANTIKSAL piksel söyler; yakalama fiziksel boyut verir → ölçeğe bölünür.
@@ -244,6 +285,8 @@ export function productionVisionDeps(
   opts: {
     sec: Security;
     resolveTarget?: () => Promise<string | null>;
+    /** Tıklama noktasındaki pencereyi veren çözümü (testlerde enjekte edilir). */
+    resolveWindowAt?: (point: { x: number; y: number }) => Promise<string | null>;
     capture?: typeof captureScreenForModel;
     sameScreen?: typeof sameScreenImpl;
     apply?: typeof runInput;
@@ -259,13 +302,15 @@ export function productionVisionDeps(
     (isHypr()
       ? async () => hyprTarget(await hyprActiveWindow())
       : undefined);
+  const windowAt =
+    opts.resolveWindowAt ?? (isHypr() ? async (pt: { x: number; y: number }) => hyprWindowAt(pt) : undefined);
   return {
     sec: opts.sec,
     provider: () => visionProvider(process.env),
-    capture: (o) => captureForVision((x) => capture(x), { maxEdge: 1568, signal: o?.signal }),
-    sameScreen: (prev, next, region) =>
-      region ? sameScreenRegion(prev, next, region) : same(prev, next),
+    capture: (o) => captureForVision((x) => capture(x), { maxEdge: 1568, signal: o?.signal, fresh: true }),
+    sameScreen: (prev, next) => same(prev, next),
     target,
+    windowAt,
     bounds: async () => (await hyprMonitorBounds())?.bounds ?? FALLBACK_BOUNDS,
     scale: async () => (await hyprMonitorBounds())?.scale ?? screenScale(),
     apply: opts.apply ?? runInput,

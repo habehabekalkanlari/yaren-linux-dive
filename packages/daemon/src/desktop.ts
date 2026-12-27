@@ -2,7 +2,7 @@ import { accessSync, constants, existsSync, readFileSync, unlinkSync, writeFileS
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HELPERS_DIR, YDOTOOL_BIN } from "./config";
-import { BLOCK_SIZE, compareFrames, decideFrame, type RawFrame, type Rect } from "./screen-diff";
+import { BLOCK_SIZE, compareFrames, decideFrame, type FrameDecision, type RawFrame, type Rect } from "./screen-diff";
 
 /** Wayland gerçeği: X11 API yok. Ekran = portal → spectacle → grim. Girdi = ydotool. Pencere = KWin betiği. */
 
@@ -421,11 +421,59 @@ function logVisionGuard(opts: {
   totalBlocks: number;
   threshold: number;
   same: boolean;
+  extra?: string;
 }) {
   const ratio = opts.totalBlocks > 0 ? opts.changedBlocks / opts.totalBlocks : 0;
   console.log(
-    `[vision-guard] frame=${opts.frame.width}x${opts.frame.height} region=${opts.region.x},${opts.region.y},${opts.region.w},${opts.region.h} ${opts.changedBlocks}/${opts.totalBlocks} ${ratio} ${opts.threshold} ${opts.same}`
+    `[vision-guard] frame=${opts.frame.width}x${opts.frame.height} region=${opts.region.x},${opts.region.y},${opts.region.w},${opts.region.h} ${opts.changedBlocks}/${opts.totalBlocks} ${ratio} ${opts.threshold} ${opts.same}${opts.extra ?? ""}`
   );
+}
+
+/** YAREN_VISION_DEBUG=1 mi? (guard false olunca bölge kırpımları /tmp'ye kaydedilir) */
+function debugGuardEnabled(): boolean {
+  return (process.env.YAREN_VISION_DEBUG ?? "").trim() === "1";
+}
+
+/** İki ham karenin ortalama mutlak piksel farkı (aynı uzunluktaki baytlar üzerinden). */
+function meanAbsDiff(a: RawFrame, b: RawFrame): number {
+  const n = Math.min(a.data.length, b.data.length);
+  if (n === 0) return 0;
+  let sum = 0;
+  for (let i = 0; i < n; i++) sum += Math.abs(a.data[i] - b.data[i]);
+  return sum / n;
+}
+
+/** Ham kareyi PNG'ye yazar (ffmpeg yoksa sessizce atlanır; guard sonucu değişmez). */
+async function writeRawPng(raw: RawFrame, outPath: string): Promise<void> {
+  if (!which("ffmpeg")) return;
+  const tmp = tempBase("yaren-guard-raw") + ".rgb";
+  try {
+    writeFileSync(tmp, raw.data);
+    await run(
+      [
+        "ffmpeg", "-v", "error", "-y",
+        "-f", "rawvideo",
+        "-pix_fmt", raw.channels === 4 ? "rgba" : "rgb24",
+        "-s", `${raw.width}x${raw.height}`,
+        "-i", tmp,
+        outPath,
+      ],
+      { timeoutMs: 8000 },
+    );
+  } catch { /* debug kaydı başarısız olsa da guard kararı değişmez */ }
+  finally {
+    try { unlinkSync(tmp); } catch { /* geçici dosya zaten silinmiş olabilir */ }
+  }
+}
+
+/** Guard false + YAREN_VISION_DEBUG=1: bölge kırpımlarını /tmp'ye kaydet, log eki döndür. */
+async function debugGuardFalse(opts: { pre: ScreenFrame; post: ScreenFrame; preCrop: RawFrame; postCrop: RawFrame }): Promise<string> {
+  const mad = meanAbsDiff(opts.preCrop, opts.postCrop);
+  await Promise.all([
+    writeRawPng(opts.preCrop, "/tmp/yaren-guard-pre.png"),
+    writeRawPng(opts.postCrop, "/tmp/yaren-guard-post.png"),
+  ]);
+  return ` pre=${Math.round(opts.pre.width)}x${Math.round(opts.pre.height)} post=${Math.round(opts.post.width)}x${Math.round(opts.post.height)} mad=${mad.toFixed(2)}`;
 }
 
 /** Tam ekranın blok sayısı (hızlı yol logu için). */
@@ -444,7 +492,7 @@ function frameBlockCount(frame: ScreenFrame): number {
 export async function sameScreen(prev: ScreenFrame, next: ScreenFrame): Promise<boolean> {
   const frame = { width: prev?.width ?? 0, height: prev?.height ?? 0 };
   const region = { x: 0, y: 0, w: Math.round(frame.width), h: Math.round(frame.height) };
-  const log = (changedBlocks: number, totalBlocks: number, same: boolean) =>
+  const log = (changedBlocks: number, totalBlocks: number, same: boolean, extra = "") =>
     logVisionGuard({
       frame,
       region,
@@ -452,6 +500,7 @@ export async function sameScreen(prev: ScreenFrame, next: ScreenFrame): Promise<
       totalBlocks,
       threshold: SAME_SCREEN_MAX_CHANGED_RATIO,
       same,
+      extra,
     });
 
   if (!prev?.base64 || !next?.base64) {
@@ -475,7 +524,10 @@ export async function sameScreen(prev: ScreenFrame, next: ScreenFrame): Promise<
   }
   // Eşik DAHİL: %5'lik değişim hâlâ "aynı ekran" (kenar bloğu yuvarlaması adımı bloklamasın).
   const same = diff.changedBlocks / diff.totalBlocks <= SAME_SCREEN_MAX_CHANGED_RATIO;
-  log(diff.changedBlocks, diff.totalBlocks, same);
+  const extra = !same && debugGuardEnabled()
+    ? await debugGuardFalse({ pre: prev, post: next, preCrop: a, postCrop: b })
+    : "";
+  log(diff.changedBlocks, diff.totalBlocks, same, extra);
   return same;
 }
 
@@ -519,7 +571,7 @@ export const SAME_SCREEN_REGION_MAX_CHANGED_RATIO = 0.3;
  */
 export async function sameScreenRegion(prev: ScreenFrame, next: ScreenFrame, region: Rect): Promise<boolean> {
   const frame = { width: prev?.width ?? 0, height: prev?.height ?? 0 };
-  const log = (changedBlocks: number, totalBlocks: number, same: boolean) =>
+  const log = (changedBlocks: number, totalBlocks: number, same: boolean, extra = "") =>
     logVisionGuard({
       frame,
       region,
@@ -527,6 +579,7 @@ export async function sameScreenRegion(prev: ScreenFrame, next: ScreenFrame, reg
       totalBlocks,
       threshold: SAME_SCREEN_REGION_MAX_CHANGED_RATIO,
       same,
+      extra,
     });
 
   if (!prev?.base64 || !next?.base64) {
@@ -553,13 +606,17 @@ export async function sameScreenRegion(prev: ScreenFrame, next: ScreenFrame, reg
     log(0, 0, false);
     return false;
   }
-  const diff = compareFrames(ca, cb);
+  // blockSize 16: bölge oranı ince taneli ölçülür (tek satır metin değişimi küçük kalır).
+  const diff = compareFrames(ca, cb, { blockSize: 16 });
   if (diff.totalBlocks <= 0) {
     log(diff.changedBlocks, diff.totalBlocks, false);
     return false;
   }
   const same = diff.changedBlocks / diff.totalBlocks <= SAME_SCREEN_REGION_MAX_CHANGED_RATIO;
-  log(diff.changedBlocks, diff.totalBlocks, same);
+  const extra = !same && debugGuardEnabled()
+    ? await debugGuardFalse({ pre: prev, post: next, preCrop: ca, postCrop: cb })
+    : "";
+  log(diff.changedBlocks, diff.totalBlocks, same, extra);
   return same;
 }
 
@@ -609,13 +666,15 @@ function fullCapture(cap: Capture, change: Capture["change"]): Capture {
  * - küçük değişim → yalnız değişen bbox kırpılıp gönderilir (region + tam ekran boyutu korunur)
  * - değişim ekranın %60'ından büyükse → tam ekran
  */
-export async function captureScreenForModel(opts: { maxEdge?: number; order?: string[] } = {}): Promise<ModelCapture> {
+export async function captureScreenForModel(opts: { maxEdge?: number; order?: string[]; fresh?: boolean } = {}): Promise<ModelCapture> {
   const c = await captureScreen(opts);
   if (!c.ok) return c;
+  // `fresh`: ekran değişimi beklemeden taze tam kare döndür (vision döngüsü her turda kare ister).
+  const fresh = opts.fresh === true;
 
   if (process.env.YAREN_CAPTURE_MODE === "fake") {
     const sig = c.base64;
-    const same = previousFakeBase64 !== null && previousFakeBase64 === sig;
+    const same = !fresh && previousFakeBase64 !== null && previousFakeBase64 === sig;
     const first = previousFakeBase64 === null;
     previousFakeBase64 = sig;
     if (same) {
@@ -641,7 +700,9 @@ export async function captureScreenForModel(opts: { maxEdge?: number; order?: st
     return fullCapture(c, first ? "first" : "large");
   }
 
-  const decision = decideFrame(previousFrame, next);
+  const decision = fresh
+    ? ({ kind: "full", reason: previousFrame === null ? "first" : "large", rect: { x: 0, y: 0, w: next.width, h: next.height } } as FrameDecision)
+    : decideFrame(previousFrame, next);
   previousFrame = next;
 
   if (decision.kind === "none") {

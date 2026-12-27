@@ -121,19 +121,27 @@ export function stepPlans(step: VisionStep, opts: { bounds: Bounds; scale: numbe
 }
 
 /** Model için tek adım sözleşmesi. Görüntü ekte gider; metin Türkçe ve kısa tutulur. */
-export function visionPrompt(o: { goal: string; width: number; height: number }): string {
-  return [
+export function visionPrompt(o: { goal: string; width: number; height: number; trail?: string[] }): string {
+  const history = (o.trail ?? []).filter(Boolean);
+  const lines = [
     "Ekrandaki hedefe ulaşmak için SIRADAKİ TEK adımı ver.",
     `Hedef: ${o.goal}`,
     `Ekran: ${o.width}x${o.height} mantıksal piksel. Koordinatlar 0..1000 normalize: x=0 sol, x=1000 sağ, y=0 üst, y=1000 alt.`,
+  ];
+  if (history.length > 0) {
+    lines.push(`Şimdiye kadar uygulanan adımlar: ${history.map((s, i) => `${i + 1}) ${s}`).join(" ")}`);
+  }
+  lines.push(
     "Yanıtın YALNIZCA şu JSON nesnelerinden biri olsun, başka metin yazma:",
     '{"action":"click","x":500,"y":250}',
     '{"action":"type","text":"merhaba"}',
     '{"action":"scroll","dy":-300}',
     '{"action":"done","answer":"kısa sonuç"}',
-    "Kurallar: tek adım ver, koordinatı 0..1000 aralığında tamsayı yaz, ekranda görmediğin bir öğeye tıklama.",
+    "Kurallar: tek adım ver, koordinatı 0..1000 aralığında tamsayı yaz, ekranda görmediğin bir öğeye tıklama." +
+      (history.length > 0 ? " Uygulanmış adımı tekrarlama, hedefin sıradaki adımına geç." : ""),
     "İş bittiyse veya yapamıyorsan {\"action\":\"done\"} döndür. Emin değilsen tıklama; done döndür.",
-  ].join("\n");
+  );
+  return lines.join("\n");
 }
 
 /** Adımın kimliği: aynı adımın tekrarını (stuck) tespit etmek için. */
@@ -182,6 +190,7 @@ function isUserControl(e: unknown): boolean {
 export async function visionLoop(opts: VisionLoopOpts): Promise<VisionResult> {
   const trail: string[] = [];
   const base = { rounds: 0, trail };
+  const appliedSteps: string[] = []; // modele geçmiş olarak verilen uygulanmış adımlar
   if (!opts.enabled) return { ...base, ok: false, reason: "disabled", message: "Vision döngüsü kapalı" };
   const maxRounds = Math.max(1, opts.maxRounds ?? DEFAULT_MAX_ROUNDS);
   const goal = opts.goal ?? "";
@@ -204,7 +213,7 @@ export async function visionLoop(opts: VisionLoopOpts): Promise<VisionResult> {
     }
 
     // 2) Model.
-    const promptBase = visionPrompt({ goal, width: frame.width, height: frame.height });
+    const promptBase = visionPrompt({ goal, width: frame.width, height: frame.height, trail: appliedSteps });
     let raw: string;
     try {
       raw = await opts.ask({ prompt: promptBase, image: frame.base64, mime: frame.mime });
@@ -263,7 +272,16 @@ export async function visionLoop(opts: VisionLoopOpts): Promise<VisionResult> {
       try {
         now = await opts.capture();
       } catch (e) {
-        return { ...base, rounds, ok: false, reason: "capture_failed", message: `Ekran alınamadı: ${(e as Error).message}` };
+        // Ekran değişimi beklenirken kare alınamadı (ör. süre doldu): koşuyu bitirme.
+        // Adım UYGULANMAZ; sonraki tur taze kareyle devam eder.
+        stale++;
+        seen.clear();
+        trail.push(`${rounds}: ekran değişimi doğrulanamadı — adım uygulanmadı (${(e as Error).message})`);
+        opts.onStep?.({ round: rounds, step, trail: [...trail] });
+        if (stale >= MAX_STALE) {
+          return { ...base, rounds, ok: false, reason: "screen_changed", message: "Ekran değişimi doğrulanamadı; adım uygulanmadı" };
+        }
+        continue;
       }
       let same = false;
       try {
@@ -300,6 +318,7 @@ export async function visionLoop(opts: VisionLoopOpts): Promise<VisionResult> {
     }
     failures = 0;
     trail.push(`${rounds}: ${step.action}${key.slice(step.action.length)}`);
+    appliedSteps.push(key);
     opts.onStep?.({ round: rounds, step, trail: [...trail] });
   }
 

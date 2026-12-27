@@ -280,6 +280,33 @@ describe("visionLoop: capture → model → doğrula → onay → uygula → yen
     expect(model.seen).toHaveLength(0);
   });
 
+  test("adım sonrası ekran değişimi beklenirken süre dolarsa koşu capture_failed ile bitmez; ikinci tur planlanır ve type uygulanır", async () => {
+    const applied: string[] = [];
+    let n = 0;
+    const r = await visionLoop({
+      enabled: true,
+      // Ekran hiç değişmez (hep aynı kare); adım sonrası kare zaman aşımına uğrar.
+      capture: async () => {
+        n++;
+        if (n === 2) throw new Error("Ekran değişimi zaman aşımı");
+        return FRAME;
+      },
+      ask: fakeModel([
+        json({ action: "click", x: 100, y: 200 }),
+        json({ action: "type", text: "merhaba" }),
+        json({ action: "done", answer: "tamam" }),
+      ]).ask,
+      bounds,
+      scale: 1,
+      maxRounds: 3,
+      approve: async () => true,
+      sameScreen: async () => true,
+      apply: async (plans) => void applied.push(plans.map((p) => p.kind).join("+")),
+    });
+    expect(r).toMatchObject({ ok: true, reason: "done", rounds: 3 });
+    expect(applied).toEqual(["type"]); // click atlandı, ikinci turda type uygulandı
+  });
+
   test("provider hatası da net durur (sessiz düşüş yok)", async () => {
     const { result } = await loop({ replies: [new Error("bağlantı reddedildi")] });
     expect(await result).toMatchObject({ ok: false, reason: "model_error" });
@@ -313,5 +340,37 @@ describe("visionPrompt: model sözleşmesi", () => {
     expect(p).toContain("done");
     expect(p).toContain("Kapat düğmesine bas");
     expect(p).toContain("1920x1080");
+  });
+
+  test("geçmiş adımlar prompta numaralı eklenir; geçmiş boşken satır çıkmaz", () => {
+    const empty = visionPrompt({ goal: "devam et", width: 1280, height: 720 });
+    expect(empty).not.toContain("Şimdiye kadar uygulanan adımlar");
+    expect(empty).not.toContain("Uygulanmış adımı tekrarlama");
+
+    const withHistory = visionPrompt({
+      goal: "devam et",
+      width: 1280,
+      height: 720,
+      trail: ["click:850:400", "type:merhaba"],
+    });
+    expect(withHistory).toContain("Şimdiye kadar uygulanan adımlar: 1) click:850:400 2) type:merhaba");
+    expect(withHistory).toContain("Uygulanmış adımı tekrarlama, hedefin sıradaki adımına geç");
+  });
+});
+
+describe("visionLoop: trail prompta taşınır", () => {
+  test("ikinci tur promptunda birinci adım görünür, ilk turda görünmez", async () => {
+    const { result, model } = await loop({
+      replies: [
+        json({ action: "click", x: 850, y: 400 }),
+        json({ action: "type", text: "merhaba" }),
+        json({ action: "done", answer: "tamam" }),
+      ],
+    });
+    expect(await result).toMatchObject({ ok: true, reason: "done" });
+    expect(model.seen[0].prompt).not.toContain("Şimdiye kadar uygulanan adımlar");
+    expect(model.seen[1].prompt).toContain("Şimdiye kadar uygulanan adımlar: 1) click:850:400");
+    expect(model.seen[1].prompt).toContain("Uygulanmış adımı tekrarlama, hedefin sıradaki adımına geç");
+    expect(model.seen[2].prompt).toContain("1) click:850:400 2) type:merhaba");
   });
 });

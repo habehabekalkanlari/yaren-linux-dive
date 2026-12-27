@@ -4,8 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openDb } from "../src/db";
 import { Security } from "../src/security";
-import { frameRegion, productionVisionDeps, resetVisionLock, runVision, stepRegion, visionRunning, type CapturedFrame, type RunVisionDeps } from "../src/vision-run";
+import { captureForVision, frameRegion, productionVisionDeps, resetVisionLock, runVision, stepRegion, visionRunning, type CapturedFrame, type RunVisionDeps } from "../src/vision-run";
 import { SAME_SCREEN_REGION_SIZE } from "../src/desktop";
+import { parseHyprClients, windowAtPoint, windowIdentity } from "../src/hypr-input";
 
 /**
  * vision-run: `/vision/run`ın HTTP'siz üretim bağlaması.
@@ -39,6 +40,7 @@ function deps(over: Partial<RunVisionDeps> & { sec: Security }): RunVisionDeps {
     provider: okProvider,
     capture: async () => frame(),
     sameScreen: async () => true,
+    windowAt: async () => "0xabc@0,0 1280x720",
     bounds: async () => BOUNDS,
     scale: async () => 1,
     ...over,
@@ -158,18 +160,104 @@ describe("runVision: onay katmanı her adımda devrede", () => {
     expect(asked).toBe(1); // ikinci kez sormadı
   });
 
+  test("ekran hiç değişmese bile ikinci tur planlanır ve type adımı uygulanır", async () => {
+    const { sec } = autoSec("allow");
+    const applied: any[] = [];
+    let asked = 0;
+    const full = {
+      ok: true as const,
+      backend: "portal" as const,
+      mime: "image/jpeg" as const,
+      base64: "RlJBTUUtQQ==",
+      width: 1280,
+      height: 720,
+      out_width: 1280,
+      out_height: 720,
+      scale: 1,
+      tried: [] as string[],
+    };
+    const unchanged = {
+      ok: true as const,
+      unchanged: true as const,
+      backend: "portal" as const,
+      width: 1280,
+      height: 720,
+      out_width: 1280,
+      out_height: 720,
+      scale: 1,
+      tried: [] as string[],
+    };
+    const r = await runVision(
+      deps({
+        sec,
+        // Üretim yakalaması: fresh istenmezse ekran "değişmedi" der (hep aynı ekran).
+        capture: async () => captureForVision(async (o) => (o?.fresh ? full : unchanged)),
+        target: async () => "42:0xabc",
+        windowAt: async () => "0xabc@0,0 1280x720",
+        apply: (async (plans: any[]) => {
+          applied.push(plans);
+        }) as any,
+        ask: (async () => {
+          asked++;
+          if (asked === 1) return '{"action":"click","x":100,"y":100}';
+          if (asked === 2) return '{"action":"type","text":"selam"}';
+          return '{"action":"done","answer":"tamam"}';
+        }) as any,
+        maxRounds: 4,
+      }),
+      { goal: "tıkla ve yaz" },
+    );
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.result.reason).toBe("done");
+    expect(applied.map((p) => p.map((x: any) => x.kind).join("+"))).toEqual(["move+click", "type"]);
+  });
+
+  test("captureForVision: ekran değişmese bile taze kare ister (capture_failed yok)", async () => {
+    const full = {
+      ok: true as const,
+      backend: "portal" as const,
+      mime: "image/jpeg" as const,
+      base64: "RlJBTUUtQQ==",
+      width: 1280,
+      height: 720,
+      out_width: 1280,
+      out_height: 720,
+      scale: 1,
+      tried: [] as string[],
+    };
+    const unchanged = {
+      ok: true as const,
+      unchanged: true as const,
+      backend: "portal" as const,
+      width: 1280,
+      height: 720,
+      out_width: 1280,
+      out_height: 720,
+      scale: 1,
+      tried: [] as string[],
+    };
+    const seen: any[] = [];
+    const f = await captureForVision(
+      async (o) => {
+        seen.push(o);
+        return o?.fresh ? full : unchanged;
+      },
+    );
+    expect(f.base64).toBe("RlJBTUUtQQ==");
+    expect(seen.some((o) => o?.fresh === true)).toBe(true);
+  });
+
   test("onaydan sonra ekran değiştiyse adım uygulanmaz, döngü yeni kareyle sürer", async () => {
     const { sec } = autoSec("allow");
     const applied: any[] = [];
     let asked = 0;
-    let sameCalls = 0;
+    let reads = 0;
     const r = await runVision(
       deps({
         sec,
-        sameScreen: async () => {
-          sameCalls++;
-          return sameCalls > 1; // ilk karşılaştırma "değişti"
-        },
+        // click koruması: kart öncesi ve sonrası hedef pencere kimliği + geometrisi
+        windowAt: async () => (++reads === 1 ? "0xabc@100,100 800x600" : "0xabc@120,100 800x600"),
         apply: (async (plans: any[]) => {
           applied.push(plans);
         }) as any,
@@ -291,53 +379,6 @@ describe("stepRegion: hedef noktası olan adım bölge alır", () => {
   });
 });
 
-describe("runVision: bölge koruması üretim bağlamasında", () => {
-  test("tıklama adımında KARE koordinatında bölge geçirilir, type adımında geçirilmez", async () => {
-    const { sec } = autoSec("allow");
-    const regions: (any | undefined)[] = [];
-    let asked = 0;
-    const r = await runVision(
-      deps({
-        sec,
-        sameScreen: async (_p, _n, region) => {
-          regions.push(region);
-          return true;
-        },
-        apply: (async () => {}) as any,
-        ask: (async () => {
-          asked++;
-          if (asked === 1) return '{"action":"click","x":500,"y":500}';
-          if (asked === 2) return '{"action":"type","text":"selam"}';
-          return '{"action":"done","answer":"bitti"}';
-        }) as any,
-        maxRounds: 4,
-      }),
-      { goal: "tıkla ve yaz" },
-    );
-    expect(r.ok).toBe(true);
-    if (!r.ok) return;
-    expect(r.result.reason).toBe("done");
-    expect(regions).toHaveLength(2);
-    const r0 = regions[0];
-    expect(r0).toBeDefined(); // click → bölge var
-    // Plan koordinatı FİZİKSEL (1920x1080), kare ise 1280x720 → bölge kare pikseline küçülür.
-    // Fiziksel 320px, 1280/1920 = 2/3 oranıyla ≈ 213 kare pikseli olur.
-    // (Kenar yuvarlaması ±1 px oynayabilir: bölge hem başlangıç hem bitişte yuvarlanır.)
-    const k = 1280 / 1920;
-    expect(Math.abs(r0.w - 320 * k)).toBeLessThanOrEqual(1);
-    expect(Math.abs(r0.h - 320 * k)).toBeLessThanOrEqual(1);
-    // Merkez, kare merkezine düşer (grid 500,500 → mantıksal 960,540 → kare 640,360).
-    expect(Math.abs(r0.x + r0.w / 2 - 640)).toBeLessThanOrEqual(2);
-    expect(Math.abs(r0.y + r0.h / 2 - 360)).toBeLessThanOrEqual(2);
-    // Bölge kare sınırları içinde (taşma yok).
-    expect(r0.x).toBeGreaterThanOrEqual(0);
-    expect(r0.y).toBeGreaterThanOrEqual(0);
-    expect(r0.x + r0.w).toBeLessThanOrEqual(1280);
-    expect(r0.y + r0.h).toBeLessThanOrEqual(720);
-    expect(regions[1]).toBeUndefined(); // type → bütün ekran
-  });
-});
-
 /* ------------------------------ bölge: fiziksel → kare pikseli ------------------------------ */
 
 const BIG = { x: 0, y: 0, width: 2048, height: 1152 };
@@ -378,31 +419,221 @@ describe("frameRegion: fiziksel bölge kare pikseline çevrilir", () => {
   });
 });
 
-describe("runVision: bölge kare koordinatında karşılaştırılır", () => {
-  test("tıklama adımında kare içi bölge geçirilir (taşma yok)", async () => {
-    const { sec } = autoSec("allow");
-    const regions: any[] = [];
+/* ------------------------------ click: hedef pencere kimliği + geometrisi ------------------------------ */
+
+describe("runVision: click adımında piksel bölge koruması yerine hedef pencere kimliği + geometrisi", () => {
+  test("aynı pencere ve geometri → click uygulanır (piksel karşılaştırması yapılmaz)", async () => {
+    const { sec, cards } = autoSec("allow");
+    const applied: any[] = [];
+    const points: { x: number; y: number }[] = [];
+    let sameCalls = 0;
     let asked = 0;
     const r = await runVision(
       deps({
         sec,
-        bounds: async () => BIG,
-        scale: async () => 2,
-        capture: async () => ({ base64: "RlJBTUUtQQ==", mime: "image/png", width: SHOT.width, height: SHOT.height }),
-        sameScreen: async (_p, _n, region) => {
-          regions.push(region);
+        // grid 500,250 → mantıksal (960, 270): iki okumada da aynı nokta
+        windowAt: async (p) => {
+          points.push(p);
+          return "0xabc@100,100 800x600";
+        },
+        sameScreen: async () => {
+          sameCalls++;
           return true;
         },
-        apply: (async () => {}) as any,
-        ask: (async () => (++asked === 1 ? '{"action":"click","x":581,"y":500}' : '{"action":"done","answer":"ok"}')) as any,
+        apply: (async (plans: any[]) => {
+          applied.push(plans);
+        }) as any,
+        ask: (async () => (++asked === 1 ? '{"action":"click","x":500,"y":250}' : '{"action":"done","answer":"ok"}')) as any,
         maxRounds: 3,
       }),
       { goal: "tıkla" },
     );
     expect(r.ok).toBe(true);
     if (!r.ok) return;
-    expect(regions[0]).toBeDefined();
-    expect(regions[0].x + regions[0].w).toBeLessThanOrEqual(SHOT.width);
-    expect(regions[0].y + regions[0].h).toBeLessThanOrEqual(SHOT.height);
+    expect(applied).toHaveLength(1);
+    expect(cards).toHaveLength(1);
+    expect(sameCalls).toBe(0); // piksel bölge koruması yok
+    expect(points).toEqual([{ x: 960, y: 270 }, { x: 960, y: 270 }]); // kart öncesi + onay sonrası aynı nokta
+  });
+
+  test("geometri değişince click uygulanmaz", async () => {
+    const { sec } = autoSec("allow");
+    const applied: any[] = [];
+    let asked = 0;
+    let reads = 0;
+    const r = await runVision(
+      deps({
+        sec,
+        windowAt: async () => (++reads === 1 ? "0xabc@100,100 800x600" : "0xabc@140,100 800x600"),
+        apply: (async (plans: any[]) => {
+          applied.push(plans);
+        }) as any,
+        ask: (async () => (++asked === 1 ? '{"action":"click","x":500,"y":500}' : '{"action":"done","answer":"ok"}')) as any,
+        maxRounds: 3,
+      }),
+      { goal: "tıkla" },
+    );
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(applied).toHaveLength(0);
+    expect(r.result.trail.some((t) => t.includes("ekran değişti"))).toBe(true);
+  });
+
+  test("kart sırasında pencere adresi değişirse click uygulanmaz", async () => {
+    const { sec } = autoSec("allow");
+    const applied: any[] = [];
+    let asked = 0;
+    let reads = 0;
+    const r = await runVision(
+      deps({
+        sec,
+        windowAt: async () => (++reads === 1 ? "0xabc@100,100 800x600" : "0xdef@100,100 800x600"),
+        apply: (async (plans: any[]) => {
+          applied.push(plans);
+        }) as any,
+        ask: (async () => (++asked === 1 ? '{"action":"click","x":500,"y":500}' : '{"action":"done","answer":"ok"}')) as any,
+        maxRounds: 3,
+      }),
+      { goal: "tıkla" },
+    );
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(applied).toHaveLength(0);
+  });
+
+  test("pencere bulunamazsa click uygulanmaz (kart açılmaz)", async () => {
+    const { sec, cards } = autoSec("allow");
+    const applied: any[] = [];
+    let asked = 0;
+    const r = await runVision(
+      deps({
+        sec,
+        windowAt: async () => null,
+        apply: (async (plans: any[]) => {
+          applied.push(plans);
+        }) as any,
+        ask: (async () => '{"action":"click","x":500,"y":500}') as any,
+      }),
+      { goal: "tıkla" },
+    );
+    expect(r.ok).toBe(true);
+    expect(applied).toHaveLength(0);
+    expect(cards).toHaveLength(0);
+  });
+});
+
+describe("hyprctl clients: tıklama noktasını içeren pencere (adres, at, size)", () => {
+  test("ayrıştırma, nokta seçimi ve kimlik", () => {
+    const clients = parseHyprClients(
+      JSON.stringify([
+        { address: "0x111", at: [0, 0], size: [800, 600] },
+        { address: "0x222", at: [100, 100], size: [400, 300] },
+        { address: "bozuk", at: [0, 0], size: [10, 10] },
+      ]),
+    )!;
+    expect(clients).toHaveLength(2);
+    // Noktayı içeren ilk pencere; üst üste binmişse listedeki son (üstteki) pencere.
+    expect(windowAtPoint(clients, { x: 50, y: 50 })!.address).toBe("0x111");
+    expect(windowAtPoint(clients, { x: 200, y: 150 })!.address).toBe("0x222");
+    expect(windowAtPoint(clients, { x: 900, y: 900 })).toBeNull();
+    expect(windowAtPoint(clients, { x: 500, y: 500 })!.address).toBe("0x111"); // 0x222 dışında
+    expect(windowIdentity(clients[1])).toBe("0x222@100,100 400x300");
+    expect(parseHyprClients("hyprctl: error")).toBeNull();
+  });
+});
+
+/* ------------------------------ type/scroll: aktif pencere kimliği ------------------------------ */
+
+describe("runVision: type/scroll adımında tam ekran piksel koruması yerine aktif pencere kimliği", () => {
+  test("aynı pencereyse type uygulanır (piksel karşılaştırması yapılmaz)", async () => {
+    const { sec } = autoSec("allow");
+    const applied: any[] = [];
+    let sameCalls = 0;
+    let asked = 0;
+    const r = await runVision(
+      deps({
+        sec,
+        target: async () => "42:0xabc",
+        sameScreen: async () => {
+          sameCalls++;
+          return true;
+        },
+        apply: (async (plans: any[]) => {
+          applied.push(plans);
+        }) as any,
+        ask: (async () => (++asked === 1 ? '{"action":"type","text":"selam"}' : '{"action":"done","answer":"ok"}')) as any,
+        maxRounds: 3,
+      }),
+      { goal: "yaz" },
+    );
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(applied).toHaveLength(1);
+    expect(sameCalls).toBe(0); // tam ekran piksel koruması yok
+  });
+
+  test("kart sırasında pencere değişirse type uygulanmaz", async () => {
+    const { sec } = autoSec("allow");
+    const applied: any[] = [];
+    let asked = 0;
+    let reads = 0;
+    const r = await runVision(
+      deps({
+        sec,
+        target: async () => (++reads === 1 ? "42:0xabc" : "42:0xdef"),
+        apply: (async (plans: any[]) => {
+          applied.push(plans);
+        }) as any,
+        ask: (async () => (++asked === 1 ? '{"action":"type","text":"selam"}' : '{"action":"done","answer":"ok"}')) as any,
+        maxRounds: 3,
+      }),
+      { goal: "yaz" },
+    );
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(applied).toHaveLength(0);
+    expect(r.result.trail.some((t) => t.includes("ekran değişti"))).toBe(true);
+  });
+
+  test("scroll: aynı pencere uygulanır, pencere değişince uygulanmaz", async () => {
+    for (const sameWindow of [true, false]) {
+      const { sec } = autoSec("allow");
+      const applied: any[] = [];
+      let asked = 0;
+      let reads = 0;
+      const r = await runVision(
+        deps({
+          sec,
+          target: async () => (sameWindow || ++reads === 1 ? "42:0xabc" : "42:0xdef"),
+          apply: (async (plans: any[]) => {
+            applied.push(plans);
+          }) as any,
+          ask: (async () => (++asked === 1 ? '{"action":"scroll","dy":-300}' : '{"action":"done","answer":"ok"}')) as any,
+          maxRounds: 3,
+        }),
+        { goal: "kaydır" },
+      );
+      expect(r.ok).toBe(true);
+      expect(applied).toHaveLength(sameWindow ? 1 : 0);
+    }
+  });
+
+  test("aktif pencere alınamazsa type uygulanmaz", async () => {
+    const { sec } = autoSec("allow");
+    const applied: any[] = [];
+    let asked = 0;
+    const r = await runVision(
+      deps({
+        sec,
+        target: async () => null,
+        apply: (async (plans: any[]) => {
+          applied.push(plans);
+        }) as any,
+        ask: (async () => '{"action":"type","text":"selam"}') as any,
+      }),
+      { goal: "yaz" },
+    );
+    expect(r.ok).toBe(true);
+    expect(applied).toHaveLength(0);
   });
 });

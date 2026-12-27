@@ -204,6 +204,30 @@ describe("sameScreenRegion: yalnız hedef bölge karşılaştırılır", () => {
     expect(await sameScreenRegion(frameOf(a, W, H), frameOf(b, W, H), region)).toBe(true);
   });
 
+  test.skipIf(!hasFfmpeg)("bölge içinde tek satır metin değişimi → true (ince taneli blok)", async () => {
+    const a = png(W, H, "navy");
+    // Tek satır metin: 16 px yüksekliğinde, bölge içinde yatay bir şerit (x 40..280, y 100..116).
+    const b = pngBox(W, H, "navy", { x: 40, y: 100, w: 240, h: 16, color: "orange" });
+    expect(await sameScreenRegion(frameOf(a, W, H), frameOf(b, W, H), region)).toBe(true);
+  });
+
+  test.skipIf(!hasFfmpeg)("blockSize 16: iki ince satır (16px) bölgeyi bloklamaz", async () => {
+    const a = png(W, H, "navy");
+    // 64px blokta iki ayrı blok satırı (%40) eşiği aşardı; 16px blokta 2×20 = 40/400 = %10 ≤ %30.
+    const b = pngBoxes(W, H, "navy", [
+      { x: 0, y: 0, w: 320, h: 16, color: "orange" },
+      { x: 0, y: 64, w: 320, h: 16, color: "orange" },
+    ]);
+    expect(await sameScreenRegion(frameOf(a, W, H), frameOf(b, W, H), region)).toBe(true);
+  });
+
+  test.skipIf(!hasFfmpeg)("bölgenin yarısı değişince → false (eşiği aşar)", async () => {
+    const a = png(W, H, "navy");
+    // 320x160 = bölgenin tam yarısı: 200/400 blok = %50 > %30.
+    const b = pngBox(W, H, "navy", { x: 0, y: 0, w: 320, h: 160, color: "orange" });
+    expect(await sameScreenRegion(frameOf(a, W, H), frameOf(b, W, H), region)).toBe(false);
+  });
+
   // 320x320 bölge, 64px blok → 5x5 = 25 blok. Bir blok = %4.
   test.skipIf(!hasFfmpeg)("bölge içinde %20 değişim → aynı (eşik %30)", async () => {
     const a = png(W, H, "navy");

@@ -29,7 +29,7 @@ function makeRouter() {
 }
 
 describe("presence route modülü — kayıt ve akış regresyonu", () => {
-  test("2 route kaydedilir; presence getter'ı ve guide akışı birebir çalışır", async () => {
+  test("3 route kaydedilir; presence getter'ı, guide ve island/toggle akışı birebir çalışır", async () => {
     const { routes, on, call } = makeRouter();
     let mode: "idle" | "listen" | "voice" = "idle";
     const calls: any[] = [];
@@ -48,7 +48,7 @@ describe("presence route modülü — kayıt ve akış regresyonu", () => {
       bad,
       body,
     });
-    expect(routes.map(([m, , , p]) => `${m} ${p}`)).toEqual(["GET /presence/status", "POST /guide"]);
+    expect(routes.map(([m, , , p]) => `${m} ${p}`)).toEqual(["GET /presence/status", "POST /guide", "POST /island/toggle"]);
 
     expect(await (await call("GET", "/presence/status")).json()).toEqual({ mode: "idle" });
     mode = "listen";
@@ -76,6 +76,12 @@ describe("presence route modülü — kayıt ve akış regresyonu", () => {
     expect(broadcasts).toEqual([{ ev: "guide", data: { query: "Kapat" } }]);
     calls[0].opts.speak("merhaba");
     expect(said).toEqual(["merhaba"]);
+
+    const tog = await call("POST", "/island/toggle");
+    expect(tog.status).toBe(200);
+    expect(await tog.json()).toEqual({ ok: true });
+    expect(broadcasts.at(-1)?.ev).toBe("island:toggle");
+    expect(typeof broadcasts.at(-1)?.data?.at).toBe("number");
   });
 });
 

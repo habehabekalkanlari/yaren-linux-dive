@@ -4,7 +4,7 @@ import { app, BrowserWindow, ipcMain } from "electron";
 import { execFileSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { DAEMON, daemonFetch, ensureDaemon, hardenContents, lockNetwork } from "./daemon-boot.mjs";
+import { DAEMON, DAEMON_PORT, TOKEN_PATH, daemonFetch, ensureDaemon, hardenContents, lockNetwork } from "./daemon-boot.mjs";
 import { QuakeHud } from "./quake-mode.mjs";
 import { onHudHide, onHudShow } from "./hud-policy.mjs";
 import { createTray } from "./tray.mjs";
@@ -12,6 +12,7 @@ import { installDesktopLog } from "./log.mjs";
 import { watchDaemonEvents } from "./daemon-events.mjs";
 import { IslandController } from "./island.mjs";
 import { GuideOverlay } from "./guide-overlay.mjs";
+import { createHyprHotkey } from "./hypr-hotkey.mjs";
 
 // Masaüstü logları daemon ile aynı dosyaya: ~/.local/share/yaren-linux-dive/logs/yaren.log
 installDesktopLog("desktop");
@@ -69,6 +70,7 @@ let hud = null;
 let trayApi = null;
 let island = null;
 let guideOverlay = null;
+let hyprHotkey = null;
 let stopEventWatch = null;
 let hotkey = "Super+Y"; // Alt+Space KRunner, Super+Space Omarchy menüsü ile çakışır
 let quitting = false;
@@ -187,6 +189,12 @@ app.whenReady().then(async () => {
     onCreate: (w) => hardenContents(w.webContents),
   });
   hud.register(hotkey, () => island?.toggleComposer());
+  // Hyprland'de GlobalShortcuts portalı bind oluşturmaz; hyprctl yedek bind'ı daemon üzerinden Ada toggle tetikler.
+  hyprHotkey = createHyprHotkey({ port: DAEMON_PORT, tokenPath: TOKEN_PATH });
+  if (hyprHotkey.available()) {
+    const r = hyprHotkey.register(hotkey);
+    sendHotkeyStatus({ accel: hotkey, ok: r.ok, via: r.via });
+  }
   island.show(); // ada açılışta bottomCenter'da (varsayılan preset)
   // Guide overlay ayrı, şeffaf, click-through pencere (Ada'dan bağımsız; KWin ada kuralına dokunmaz).
   guideOverlay = new GuideOverlay();
@@ -195,6 +203,7 @@ app.whenReady().then(async () => {
     if (ev === "permission") island?.setPendingConfirmation(true);
     if (ev === "permission_resolved") island?.setPendingConfirmation(false);
     if (ev === "hello") island?.setPendingConfirmation(Array.isArray(data?.pending) && data.pending.length > 0);
+    if (ev === "island:toggle") island?.toggleComposer();
     if (ev === "guide") {
       if (data?.found && !data?.tooBroad && !data?.noCoords) guideOverlay?.show(data);
       else guideOverlay?.hide(data?.tooBroad ? "çok geniş" : data?.noCoords ? "koordinat yok" : "bulunamadı");
@@ -215,6 +224,10 @@ ipcMain.on("yaren:hide-hud", () => hud?.hide());
 ipcMain.on("yaren:set-hotkey", (_e, accel) => {
   hotkey = String(accel);
   hud?.register(hotkey, () => island?.toggleComposer());
+  if (hyprHotkey?.available()) {
+    const r = hyprHotkey.register(hotkey);
+    sendHotkeyStatus({ accel: hotkey, ok: r.ok, via: r.via });
+  }
   trayApi?.refresh();
 });
 
@@ -245,6 +258,7 @@ ipcMain.on("yaren:island-bounds", (e) => {
 app.on("window-all-closed", () => {}); // tray'de yaşar
 app.on("before-quit", () => {
   quitting = true;
+  hyprHotkey?.unregister();
   stopEventWatch?.();
   guideOverlay?.destroy();
   island?.destroy();

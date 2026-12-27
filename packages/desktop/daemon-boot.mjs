@@ -5,7 +5,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-const DAEMON_PORT = Number(process.env.YAREN_PORT || 4096);
+export const DAEMON_PORT = Number(process.env.YAREN_PORT || 4096);
 export const DAEMON = `http://127.0.0.1:${DAEMON_PORT}`;
 const DAEMON_WS = `ws://127.0.0.1:${DAEMON_PORT}`;
 const DATA_DIR = process.env.YAREN_DATA_DIR || join(homedir(), ".local/share/yaren-linux-dive");

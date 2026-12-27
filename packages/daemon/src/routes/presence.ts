@@ -1,7 +1,7 @@
 import type { runGuideFlow } from "../guide";
 
 /**
- * Ada (presence) ve Guide route'ları: GET /presence/status, POST /guide.
+ * Ada (presence) ve Guide route'ları: GET /presence/status, POST /guide, POST /island/toggle.
  * Auth, x-request-id ve body/guard kontrolleri server.ts (composition root) tarafındadır.
  * Presence durumu server.ts'teki mutable state'ten getter ile okunur; broadcast enjekte edilir.
  */
@@ -32,5 +32,11 @@ export function registerPresenceRoutes(on: OnRoute, deps: PresenceRouteDeps) {
     if (!query) return bad("query gerekli");
     const { result } = await runGuideFlow(query, { broadcast, speak: sayGuide });
     return json(result);
+  });
+
+  /* ---- GlobalShortcuts portalının çalışmadığı compositor'larda (ör. Hyprland) yedek Ada toggle ucu ---- */
+  on("POST", "/island/toggle", () => {
+    broadcast("island:toggle", { at: Date.now() });
+    return json({ ok: true });
   });
 }

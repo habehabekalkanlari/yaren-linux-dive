@@ -151,4 +151,19 @@ describe("presence-voice — presence yayını, wake throttle, sayGuide/sayOut",
     expect(echoOld.broadcasts.map((b) => b.ev)).toEqual(["wake", "presence"]);
     expect(echoOld.spoken).toEqual(["efendim abi"]);
   });
+
+  test("onWake: afterWake kancası selamlamadan sonra bir kez çağrılır, throttle'da çağrılmaz", () => {
+    const order: string[] = [];
+    const pv = createPresenceVoice({
+      broadcast: (ev) => void order.push(`b:${ev}`),
+      tts: { isSpeaking: () => false, isMuted: () => false } as any,
+      ttsStatus: (() => ({ ok: true })) as any,
+      speakTts: ((text: string) => void order.push(`tts:${text}`)) as any,
+      getEchoState: () => ({ endedAt: 0, speaking: false, startedAt: 0, lastText: "" }) as any,
+      afterWake: () => void order.push("afterWake"),
+    });
+    pv.onWake();
+    pv.onWake(); // throttle
+    expect(order).toEqual(["b:wake", "b:presence", "tts:efendim abi", "afterWake"]);
+  });
 });

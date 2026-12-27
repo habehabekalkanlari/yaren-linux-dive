@@ -39,6 +39,7 @@ import { MultiRuns } from "./multirun";
 import { matchAndRunSkill, stripWakeWord, transcribe, voiceStatus } from "./voice";
 import { earStatus, EarSession, logEarUnavailable, prewarmEar, stopEar } from "./voice-ear";
 import { startWake, stopWake } from "./voice-wake";
+import { createWakeEar } from "./wake-ear";
 import { pty } from "./pty-manager";
 import { SnapFeature } from "./snap";
 import { MemoryStore, memoryPath } from "./memory";
@@ -93,9 +94,16 @@ const { subscribers, broadcast } = createEventsHub();
 setTtsEmitter(broadcast); // Piper TTS olayları (tts:start / sentence / done / cancel / error) /events'e gider
 
 /* ---------- ada durumu / ses / wake (presence-voice.ts) ---------- */
-const presenceVoice = createPresenceVoice({ broadcast, tts, ttsStatus, speakTts, getEchoState });
+let triggerWakeEar: (() => void) | null = null;
+const presenceVoice = createPresenceVoice({
+  broadcast,
+  tts,
+  ttsStatus,
+  speakTts,
+  getEchoState,
+  afterWake: () => triggerWakeEar?.(),
+});
 const { setPresence, sayGuide, sayOut, onWake } = presenceVoice;
-startWake(onWake);
 
 /* ---------- sohbet cevabı seslendirme tamponu (chat-speak.ts) ---------- */
 const chatSpeak = createChatSpeak({ setPresence, sayOut });
@@ -259,6 +267,25 @@ registerScheduleRoutes(on, { scheduler, json, bad, body });
 
 /* ---- voice / ear ---- */
 const ear = { current: null as EarSession | null };
+const wakeEar = createWakeEar({
+  earStatus,
+  logEarUnavailable,
+  createEarSession: (onEvent, opts) => new EarSession(onEvent, opts),
+  ear,
+  stripWakeWord,
+  tts,
+  cancelTts,
+  getEchoState,
+  setPresence: presenceVoice.setPresence,
+  sessions,
+  runInBackground,
+  stopWake,
+  startWake,
+  onWake: presenceVoice.onWake,
+});
+triggerWakeEar = () => {
+  void wakeEar.trigger();
+};
 registerVoiceRoutes(on, {
   voiceStatus,
   earStatus,
@@ -413,6 +440,7 @@ export function start(port = PORT) {
   });
   if (process.env.YAREN_SCHEDULER !== "0") scheduler.run();
   if (process.env.YAREN_BRIEFING !== "0") briefing.start();
+  startWake(onWake); // installLogCapture sonrası başlatılır ki wake durumu yaren.log'a düşsün
   // Kulak modelini arka planda ısıt (Seda ~12 sn): ilk oturum hazır worker'ı kullanır.
   if (process.env.YAREN_VOICE_PREWARM === "1") prewarmEar();
   void startWindowWatcher(); // context-sniffer pencere watcher'ı (KWin betiği + journal) — arka planda ısınır
@@ -428,6 +456,7 @@ async function shutdown() {
   scheduler.stop();
   briefing.stop();
   for (const c of sessions.running.values()) c.abort();
+  wakeEar.stop();
   ear.current?.cancel();
   ear.current = null;
   stopWake();

@@ -12,6 +12,8 @@ export type PresenceVoiceDeps = {
   ttsStatus: typeof ttsStatus;
   speakTts: typeof speakTts;
   getEchoState: typeof getEchoState;
+  /** Wake selamlamasından sonra çağrılır (ör. kısa kulak/STT dinleme penceresi aç). */
+  afterWake?: () => void;
 };
 
 export type PresenceVoice = {
@@ -61,6 +63,7 @@ export function createPresenceVoice(deps: PresenceVoiceDeps): PresenceVoice {
     broadcast("wake", { at: now });
     setPresence("listen");
     sayOut("efendim abi");
+    deps.afterWake?.();
   }
 
   return { getPresenceMode: () => presenceMode, setPresence, sayGuide, sayOut, onWake };

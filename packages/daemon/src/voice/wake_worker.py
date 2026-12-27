@@ -26,6 +26,7 @@ SAMPLE_RATE = 16000
 CHUNK_SAMPLES = 1280  # 80 ms
 CHUNK_BYTES = CHUNK_SAMPLES * 2
 COOLDOWN_S = 2.0
+DEBUG_INTERVAL_S = 1.0
 
 
 def emit(obj: dict) -> None:
@@ -61,6 +62,9 @@ def score_chunk(model: Model, samples: np.ndarray) -> float:
 
 def process_stream(model: Model, threshold: float) -> None:
     last_wake: float | None = None
+    debug = os.environ.get("YAREN_WAKE_DEBUG") == "1"
+    debug_max = 0.0
+    last_debug_t = 0.0
     total_samples = 0
     buf = b""
     stdin = sys.stdin.buffer
@@ -76,8 +80,13 @@ def process_stream(model: Model, threshold: float) -> None:
         total_samples += CHUNK_SAMPLES
         t = round(total_samples / SAMPLE_RATE, 3)
         score = score_chunk(model, samples)
-        if os.environ.get("YAREN_WAKE_DEBUG"):
-            emit({"ev": "score", "t": t, "score": round(score, 4)})
+        if debug:
+            if score > debug_max:
+                debug_max = score
+            if t - last_debug_t >= DEBUG_INTERVAL_S:
+                last_debug_t = t
+                emit({"ev": "score", "t": t, "score": round(debug_max, 4)})
+                debug_max = 0.0
         if t >= 1.5 and score >= threshold and (last_wake is None or t - last_wake >= COOLDOWN_S):
             last_wake = t
             emit({"ev": "wake", "score": round(score, 4), "t": t})
